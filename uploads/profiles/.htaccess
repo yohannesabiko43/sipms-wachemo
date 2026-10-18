@@ -1,0 +1,18 @@
+# ============================================
+# UPLOADS FOLDER — Security Rules
+# ============================================
+# Allow only images to be served directly.
+# Block PHP, HTML, and any executable content.
+
+# Deny access to PHP and other executable files
+<FilesMatch "\.(php|phtml|php3|php4|php5|php7|phps|pl|py|jsp|asp|sh|cgi|html|htm)$">
+    Require all denied
+</FilesMatch>
+
+# Allow image files to be served
+<FilesMatch "\.(jpg|jpeg|png|gif|webp|pdf)$">
+    Require all granted
+</FilesMatch>
+
+# Disable directory listing
+Options -Indexes

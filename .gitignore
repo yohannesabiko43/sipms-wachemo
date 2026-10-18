@@ -1,0 +1,18 @@
+# Database credentials (SECRET!)
+config/db.php
+db_local_backup.php
+
+# User uploads
+uploads/letters/*
+uploads/profiles/*
+!uploads/letters/.htaccess
+!uploads/profiles/.htaccess
+
+# Local environment files
+.env
+.DS_Store
+debug.php
+test_db.php
+
+# VS Code settings
+.vscode/
