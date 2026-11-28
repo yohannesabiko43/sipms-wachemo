@@ -46,6 +46,13 @@ if (!$batch) {
     exit;
 }
 
+// Fetch University Budget
+$university_budget = 0.00;
+try {
+    $b_stmt = $pdo->query("SELECT setting_value FROM system_settings WHERE setting_key = 'university_budget' LIMIT 1")->fetch();
+    if ($b_stmt) $university_budget = (float)$b_stmt['setting_value'];
+} catch (Exception $e) { }
+
 $SERVICE_FEE = 0.00;
 $MIN_AMOUNT  = 1.00;
 try {
@@ -66,7 +73,7 @@ if ($BATCH_RATE === null) {
         if ($row && is_numeric($row['setting_value'])) {
             $BATCH_RATE = (float)$row['setting_value'];
         }
-    } catch (Exception $e) { /* keep fallback */ }
+    } catch (Exception $e) { }
 }
 
 $BATCH_START = $batch['batch_start_date'] ?? null;
@@ -120,6 +127,9 @@ $student_count  = count($students);
 $total_fee      = $SERVICE_FEE * $student_count;
 $grand_total    = $total_amount + $total_fee;
 
+// BUDGET CHECK
+$insufficient_funds = ($grand_total > $university_budget);
+
 $step = (int)($_POST['step'] ?? 1);
 $error = '';
 $success_data = null;
@@ -131,6 +141,9 @@ $otp_expires_key   = 'otp_expires_batch_' . $batch_id;
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === 1) {
     if ($below_min_count > 0) {
         $error = "One or more students have amounts below the minimum of " . number_format($MIN_AMOUNT, 2) . " ETB. Adjust the batch rate or dates.";
+        $step = 1;
+    } elseif ($insufficient_funds) {
+        $error = "Insufficient funds in the University Treasury. Required: " . number_format($grand_total, 2) . " ETB. Available: " . number_format($university_budget, 2) . " ETB.";
         $step = 1;
     } else {
         $step = 2;
@@ -179,6 +192,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === 3) {
         try {
             $pdo->beginTransaction();
 
+            // DEDUCT FROM BUDGET (Ensuring atomicity)
+            $deduct_budget = $pdo->prepare("UPDATE system_settings SET setting_value = setting_value - ? WHERE setting_key = 'university_budget'");
+            $deduct_budget->execute([$grand_total]);
+
             $year = date('Y');
             $receipts = [];
             $grand_total_charged = 0;
@@ -220,7 +237,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === 3) {
                 $grand_total_charged += $s['_amount'];
             }
 
-            // ----- Notify CS Department with the paid student names -----
             $paid_names = [];
             foreach ($receipts as $r) {
                 $paid_names[] = $r['student_name'] . ' (' . $r['institution_id'] . ')';
@@ -318,29 +334,26 @@ $csrf = csrf_token();
             display: flex; align-items: center; gap: 12px;
             position: relative; z-index: 1;
         }
+        
         .tb-logo {
             width: 44px; height: 44px; border-radius: 12px;
-            background: #fff; color: var(--tb-green);
+            background: #fff; padding: 4px;
             display: flex; align-items: center; justify-content: center;
-            font-weight: 800; font-size: 16px; flex-shrink: 0;
+            flex-shrink: 0;
             box-shadow: 0 4px 12px rgba(0,0,0,0.15);
             animation: logoPulse 3s ease-in-out infinite;
         }
+        .tb-logo img { width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
+        
         @keyframes logoPulse {
             0%, 100% { box-shadow: 0 4px 12px rgba(0,0,0,0.15), 0 0 0 0 rgba(255,255,255,0.4); }
             50%      { box-shadow: 0 4px 12px rgba(0,0,0,0.15), 0 0 0 10px rgba(255,255,255,0); }
         }
         .tb-brand { font-size: 16px; font-weight: 700; line-height: 1.1; }
         .tb-brand small { display: block; font-size: 11px; font-weight: 400; opacity: 0.9; margin-top: 2px; }
-        .tb-signal { margin-left: auto; display: flex; gap: 3px; align-items: flex-end; height: 16px; }
-        .tb-signal span { width: 3px; border-radius: 1px; background: #fff; animation: signalBar 1.4s ease-in-out infinite; }
-        .tb-signal span:nth-child(1) { height: 4px;  animation-delay: 0s; }
-        .tb-signal span:nth-child(2) { height: 8px;  animation-delay: 0.15s; }
-        .tb-signal span:nth-child(3) { height: 12px; animation-delay: 0.3s; }
-        .tb-signal span:nth-child(4) { height: 16px; animation-delay: 0.45s; }
-        @keyframes signalBar { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+        
         .tb-live-clock {
-            margin-left: 12px; font-size: 12px; opacity: 0.9;
+            margin-left: auto; font-size: 12px; opacity: 0.9;
             font-family: 'Consolas', monospace; letter-spacing: 0.5px;
             min-width: 60px; text-align: right;
         }
@@ -424,6 +437,13 @@ $csrf = csrf_token();
         .fee-row .fee-line.total {
             font-weight: 800; color: #12283F; font-size: 16px;
             border-top: 1px solid #D9DDE3; margin-top: 8px; padding-top: 10px;
+        }
+
+        /* NEW: BUDGET WARNING */
+        .budget-warning {
+            background: #FFF0F1; border: 1px solid #F5C6CB; border-left: 5px solid var(--tb-red);
+            border-radius: 10px; padding: 16px; margin-top: 16px;
+            color: #842029; font-size: 13px; font-weight: 600;
         }
 
         .btn-tb-primary {
@@ -512,7 +532,6 @@ $csrf = csrf_token();
         .demo-hint strong { color: #4A3800; }
         .demo-hint code { background: #fff; padding: 2px 8px; border-radius: 4px; letter-spacing: 2px; font-size: 14px; }
 
-        /* ================= OTP TIMER ================= */
         .otp-timer-bar {
             display: flex;
             align-items: center;
@@ -562,7 +581,6 @@ $csrf = csrf_token();
             opacity: 0.85;
         }
 
-        /* ================= SMS NOTIFICATION ================= */
         .sms-notification {
             position: fixed;
             top: 20px;
@@ -593,14 +611,12 @@ $csrf = csrf_token();
         .sms-app-icon {
             width: 40px; height: 40px;
             border-radius: 12px;
-            background: linear-gradient(135deg, var(--tb-green) 0%, var(--tb-green-dark) 100%);
+            background: #fff; padding: 3px;
             display: flex; align-items: center; justify-content: center;
-            color: #fff;
-            font-weight: 800;
-            font-size: 15px;
             flex-shrink: 0;
             box-shadow: 0 4px 12px rgba(14,124,58,0.35);
         }
+        .sms-app-icon img { width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
         .sms-app-info { flex: 1; min-width: 0; }
         .sms-app-name { font-size: 13px; font-weight: 700; color: #12283F; line-height: 1.2; }
         .sms-app-time { font-size: 11px; color: #8A9099; margin-top: 1px; font-weight: 500; }
@@ -661,6 +677,7 @@ $csrf = csrf_token();
             color: #4B5563;
         }
         .sms-btn-copy:hover { background: #E5E7EB; }
+        .sms-btn-copy.copied { background: #D4F4E0; color: #0F5132; border: 1px solid #B7E4C7; }
         .sms-btn-fill {
             background: linear-gradient(135deg, var(--tb-green) 0%, var(--tb-green-dark) 100%);
             color: #fff;
@@ -782,6 +799,7 @@ $csrf = csrf_token();
             color: #842029; padding: 14px 18px; border-radius: 10px;
             font-size: 13px; margin-bottom: 16px;
             animation: alertShake 0.5s ease;
+            display: flex; align-items: center; gap: 8px;
         }
         @keyframes alertShake {
             0%, 100% { transform: translateX(0); }
@@ -810,11 +828,10 @@ $csrf = csrf_token();
 </head>
 <body>
 
-<!-- ================= SMS NOTIFICATION OVERLAY ================= -->
 <?php if ($step === 3 && $current_otp): ?>
 <div class="sms-notification" id="smsNotif" onclick="sipmsSmsFocus()">
     <div class="sms-header">
-        <div class="sms-app-icon">TB</div>
+        <div class="sms-app-icon"><img src="assets/images/telebirr-logo.png" alt="TB"></div>
         <div class="sms-app-info">
             <div class="sms-app-name">TeleBirr</div>
             <div class="sms-app-time" id="smsTime">Just now</div>
@@ -829,7 +846,7 @@ $csrf = csrf_token();
         — valid for 2 minutes. Do not share this code with anyone.
     </div>
     <div class="sms-actions">
-        <button class="sms-btn sms-btn-copy" type="button" onclick="event.stopPropagation(); sipmsSmsCopy();">
+        <button class="sms-btn sms-btn-copy" id="copyBtn" type="button" onclick="event.stopPropagation(); sipmsSmsCopy();">
             <i class="bi bi-clipboard"></i> Copy
         </button>
         <button class="sms-btn sms-btn-fill" type="button" onclick="event.stopPropagation(); sipmsSmsFill();">
@@ -843,12 +860,11 @@ $csrf = csrf_token();
 
     <div class="tb-topbar">
         <div class="tb-topbar-inner">
-            <div class="tb-logo">TB</div>
+            <div class="tb-logo"><img src="assets/images/telebirr-logo.png" alt="TeleBirr"></div>
             <div class="tb-brand">
                 TeleBirr
                 <small>Secure Batch Gateway</small>
             </div>
-            <div class="tb-signal"><span></span><span></span><span></span><span></span></div>
             <div class="tb-live-clock" id="liveClock"><?php echo date('H:i:s'); ?></div>
         </div>
     </div>
@@ -920,16 +936,19 @@ $csrf = csrf_token();
                 <div class="fee-line total"><span>Total charged</span><span><?php echo number_format($grand_total, 2); ?> ETB</span></div>
             </div>
 
+            <!-- NEW BUDGET WARNING -->
+            <?php if ($insufficient_funds): ?>
+                <div class="budget-warning">
+                    <i class="bi bi-exclamation-octagon-fill" style="font-size: 18px;"></i>
+                    <strong>Insufficient Funds:</strong> The total charge (<?php echo number_format($grand_total, 2); ?> ETB) exceeds the University Treasury balance (<?php echo number_format($university_budget, 2); ?> ETB). Please request a budget top-up from the Admin.
+                </div>
+            <?php endif; ?>
+
             <?php if ($below_min_count > 0): ?>
                 <div class="demo-hint" style="border-left-color:#dc3545; background:#FFF0F1; color:#842029;">
                     <strong><i class="bi bi-exclamation-triangle-fill"></i> Warning:</strong>
                     <?php echo $below_min_count; ?> student(s) have amounts below the minimum of
                     <?php echo number_format($MIN_AMOUNT, 2); ?> ETB. Adjust the batch rate or dates.
-                </div>
-            <?php elseif ($MIN_AMOUNT > 1): ?>
-                <div class="demo-hint">
-                    <strong><i class="bi bi-info-circle"></i> Minimum:</strong>
-                    Each student's amount must be at least <?php echo number_format($MIN_AMOUNT, 2); ?> ETB.
                 </div>
             <?php endif; ?>
 
@@ -941,7 +960,7 @@ $csrf = csrf_token();
                     <?php echo csrf_field(); ?>
                     <input type="hidden" name="batch_id" value="<?php echo (int)$batch_id; ?>">
                     <input type="hidden" name="step" value="1">
-                    <button type="submit" class="btn-tb-primary">
+                    <button type="submit" class="btn-tb-primary" <?php echo ($insufficient_funds || $below_min_count > 0) ? 'disabled' : ''; ?>>
                         <i class="bi bi-shield-lock"></i> Confirm &amp; Continue
                     </button>
                 </form>
@@ -1194,22 +1213,36 @@ function sipmsSmsFocus() {
 
 function sipmsSmsCopy() {
     const text = document.getElementById('smsCodeText');
-    if (!text) return;
+    const btn = document.getElementById('copyBtn');
+    if (!text || !btn) return;
+    
     const code = text.textContent.trim();
+    
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(code).then(() => {
-            const btn = event.target.closest('.sms-btn-copy');
-            if (btn) {
-                const original = btn.innerHTML;
-                btn.innerHTML = '<i class="bi bi-check2"></i> Copied!';
-                setTimeout(() => { btn.innerHTML = original; }, 1400);
-            }
+            const originalHTML = btn.innerHTML;
+            btn.innerHTML = '<i class="bi bi-check2-all"></i> Copied!';
+            btn.classList.add('copied');
+            
+            setTimeout(() => {
+                btn.innerHTML = originalHTML;
+                btn.classList.remove('copied');
+            }, 1500);
         }).catch(() => {});
     } else {
         const ta = document.createElement('textarea');
         ta.value = code; document.body.appendChild(ta);
         ta.select(); document.execCommand('copy');
         document.body.removeChild(ta);
+        
+        const originalHTML = btn.innerHTML;
+        btn.innerHTML = '<i class="bi bi-check2-all"></i> Copied!';
+        btn.classList.add('copied');
+        
+        setTimeout(() => {
+            btn.innerHTML = originalHTML;
+            btn.classList.remove('copied');
+        }, 1500);
     }
 }
 

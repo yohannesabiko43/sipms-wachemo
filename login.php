@@ -9,6 +9,17 @@ if (isset($_SESSION['user_id'])) {
 require_once __DIR__ . '/config/db.php';
 require_once __DIR__ . '/helpers.php';
 
+// ---------- FALLBACK GREETING (Prevents page crash if helpers.php fails) ----------
+if (!function_exists('get_greeting')) {
+    function get_greeting() {
+        $hour = (int)date('H', time() + (3 * 3600));
+        if ($hour >= 5 && $hour < 12) return 'Good morning';
+        if ($hour >= 12 && $hour < 17) return 'Good afternoon';
+        if ($hour >= 17 && $hour < 21) return 'Good evening';
+        return 'Good night';
+    }
+}
+
 // ---------- RATE LIMIT CONSTANTS ----------
 $MAX_USERNAME_ATTEMPTS = 5;
 $MAX_IP_ATTEMPTS       = 10;
@@ -276,7 +287,7 @@ unset($_SESSION['login_username_keep']);
     <main class="form-panel">
         <div class="form-card">
 
-            <h4>Welcome back</h4>
+            <h4><?php echo get_greeting(); ?></h4>
             <p class="sub">Sign in to access the SIPMS portal</p>
 
             <?php if (isset($_GET['timeout'])): ?>
@@ -318,10 +329,15 @@ unset($_SESSION['login_username_keep']);
             </form>
 
             <p class="links-hint">
-                Don't have an account? <a href="register.php">Register</a>
+                           <p class="links-hint">
+                Need an account? <strong>Contact the CS Department</strong> to get your credentials.
+            </p>
             </p>
             <p class="links-hint" style="margin-top:6px;">
                 <a href="terms.php">Terms of Service</a>
+            </p>
+            <p class="links-hint" style="margin-top:6px;">
+                <a href="policy.php">System Policies</a>
             </p>
             <p class="links-hint" style="margin-top:6px;">
                 <a href="index.php">← Back to Home</a>

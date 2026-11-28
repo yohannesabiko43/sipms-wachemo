@@ -275,7 +275,11 @@ $can_act = ($batch['status'] === 'pending_academic_vp');
                         <h6><?php echo htmlspecialchars($s['full_name']); ?></h6>
                         <div class="row-info"><strong>ID:</strong> <?php echo htmlspecialchars($s['institution_id']); ?></div>
                         <div class="row-info"><strong>Organization:</strong> <?php echo htmlspecialchars($s['org_name'] ?? '—'); ?></div>
-                        <div class="row-info"><strong>Duration:</strong> <?php echo htmlspecialchars($s['start_date'] ?? '—'); ?> → <?php echo htmlspecialchars($s['end_date'] ?? '—'); ?></div>
+                                                <?php 
+                            $disp_start = $batch['batch_start_date'] ?: ($s['start_date'] ?? '—');
+                            $disp_end   = $batch['batch_end_date'] ?: ($s['end_date'] ?? '—');
+                        ?>
+                        <div class="row-info"><strong>Duration:</strong> <?php echo htmlspecialchars($disp_start); ?> → <?php echo htmlspecialchars($disp_end); ?></div>
                     </div>
                     <div style="text-align:right;">
                         <?php if (!empty($s['file_path'])): ?>

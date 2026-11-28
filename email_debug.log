@@ -1,0 +1,8 @@
+2026-11-23 10:34:11 - HTTP 401
+cURL Error: 
+Mailtrap Response: {"success":false,"errors":["Unauthorized"]}
+----------------------------------------
+2026-11-23 10:39:12 - HTTP 401
+cURL Error: 
+Mailtrap Response: {"success":false,"errors":["Unauthorized"]}
+----------------------------------------

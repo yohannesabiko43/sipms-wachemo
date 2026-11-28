@@ -118,6 +118,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $batch['status'] === 'pending_colle
             }
 
             if ($action === 'reject') {
+                // =========================================================
+                // NEW: Save the conversation message to the database
+                // =========================================================
+                if ($comment !== '') {
+                    $msgStmt = $pdo->prepare("INSERT INTO batch_messages (batch_id, sender_id, message) VALUES (?, ?, ?)");
+                    $msgStmt->execute([$batch_id, $user_id, $comment]);
+                }
+
                 $staff_msg = "Batch '{$batch['batch_name']}' ({$student_count} student" . ($student_count != 1 ? 's' : '') . ") was REJECTED by the College Office.\nReason: $comment\nStudents: $student_names_str";
                 notify_role($pdo, 'cs_dept', $staff_msg);
                 notify_role($pdo, 'admin', $staff_msg);
@@ -297,7 +305,11 @@ $can_act = ($batch['status'] === 'pending_college');
                         <div class="row-info"><strong>Organization:</strong> <?php echo htmlspecialchars($s['org_name'] ?? '—'); ?></div>
                         <div class="row-info"><strong>Address:</strong> <?php echo htmlspecialchars($s['org_address'] ?? '—'); ?></div>
                         <div class="row-info"><strong>Supervisor:</strong> <?php echo htmlspecialchars($s['supervisor_name'] ?? '—'); ?></div>
-                        <div class="row-info"><strong>Duration:</strong> <?php echo htmlspecialchars($s['start_date'] ?? '—'); ?> → <?php echo htmlspecialchars($s['end_date'] ?? '—'); ?></div>
+                                                <?php 
+                            $disp_start = $batch['batch_start_date'] ?: ($s['start_date'] ?? '—');
+                            $disp_end   = $batch['batch_end_date'] ?: ($s['end_date'] ?? '—');
+                        ?>
+                        <div class="row-info"><strong>Duration:</strong> <?php echo htmlspecialchars($disp_start); ?> → <?php echo htmlspecialchars($disp_end); ?></div>
                     </div>
                     <div style="text-align:right;">
                         <?php if (!empty($s['file_path'])): ?>

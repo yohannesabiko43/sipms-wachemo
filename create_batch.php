@@ -19,6 +19,26 @@ $full_name = $_SESSION['full_name'];
 $message = '';
 $message_type = '';
 
+// --- EDIT MODE LOGIC ---
+$edit_id = (int)($_GET['edit'] ?? 0);
+$edit_batch = null;
+$existing_students = [];
+
+if ($edit_id > 0) {
+    $stmt = $pdo->prepare("SELECT * FROM payment_batches WHERE batch_id = ? AND status = 'rejected' LIMIT 1");
+    $stmt->execute([$edit_id]);
+    $edit_batch = $stmt->fetch();
+    
+    if ($edit_batch) {
+        $stmt = $pdo->prepare("SELECT student_id FROM payment_requests WHERE batch_id = ?");
+        $stmt->execute([$edit_id]);
+        $existing_students = $stmt->fetchAll(PDO::FETCH_COLUMN);
+    } else {
+        header('Location: cs_dept.php');
+        exit;
+    }
+}
+
 // Load default daily rate
 $DEFAULT_DAILY_RATE = 100.00;
 try {
@@ -30,12 +50,10 @@ try {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
-    // ---------- CSRF CHECK ----------
     if (!csrf_verify($_POST['csrf_token'] ?? '')) {
         $message = 'Security check failed. Please refresh the page and try again.';
         $message_type = 'error';
     } else {
-
         $batch_name      = trim($_POST['batch_name'] ?? '');
         $semester        = trim($_POST['semester'] ?? '');
         $year            = (int)($_POST['year'] ?? 0);
@@ -60,57 +78,100 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $message = 'End date must be after start date.';
             $message_type = 'error';
         } else {
-            $bs = ($batch_start === '') ? null : $batch_start;
-            $be = ($batch_end === '')   ? null : $batch_end;
-
-            try {
-                $pdo->beginTransaction();
-
-                $ins = $pdo->prepare("
-                    INSERT INTO payment_batches
-                        (batch_name, semester, year, batch_start_date, batch_end_date, batch_daily_rate, created_by, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')
+            // --- BACKEND GATEKEEPER: CHECK VERIFICATION ---
+            $invalid_students = [];
+            foreach ($students as $sid) {
+                $sid = (int)$sid;
+                $chk = $pdo->prepare("
+                    SELECT u.full_name, cl.is_certified, ir.confidential_grade_path 
+                    FROM users u 
+                    LEFT JOIN completion_letters cl ON cl.student_id = u.user_id 
+                    LEFT JOIN internship_returns ir ON ir.student_id = u.user_id 
+                    WHERE u.user_id = ? ORDER BY cl.letter_id DESC, ir.return_id DESC LIMIT 1
                 ");
-                $ins->execute([$batch_name, $semester, $year, $bs, $be, $batch_rate, $user_id]);
-                $batch_id = (int)$pdo->lastInsertId();
-
-                $hist = $pdo->prepare("INSERT INTO batch_status_history (batch_id, status, changed_by, note) VALUES (?, 'draft', ?, 'Batch created as draft by CS Department')");
-                $hist->execute([$batch_id, $user_id]);
-
-                $req_stmt = $pdo->prepare("
-                    INSERT INTO payment_requests (batch_id, student_id, return_id, status)
-                    VALUES (?, ?, ?, 'draft')
-                ");
-                $ret_stmt = $pdo->prepare("SELECT return_id FROM internship_returns WHERE student_id = ? ORDER BY return_id DESC LIMIT 1");
-
-                foreach ($students as $sid) {
-                    $sid = (int)$sid;
-                    if ($sid <= 0) continue;
-
-                    $ret_stmt->execute([$sid]);
-                    $ret = $ret_stmt->fetch();
-                    $return_id = $ret ? (int)$ret['return_id'] : null;
-
-                    $req_stmt->execute([$batch_id, $sid, $return_id]);
+                $chk->execute([$sid]);
+                $st = $chk->fetch();
+                if (!$st || $st['is_certified'] != 1 || empty($st['confidential_grade_path'])) {
+                    $invalid_students[] = $st['full_name'] ?? "ID $sid";
                 }
+            }
 
-                $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'CREATE_BATCH_DRAFT', ?, 'payment_batch', ?)");
-                $log->execute([$user_id, $batch_id, $_SERVER['REMOTE_ADDR'] ?? null]);
-
-                $pdo->commit();
-
-                header("Location: cs_dept.php?draft=1&batch=$batch_id");
-                exit;
-
-            } catch (Exception $e) {
-                $pdo->rollBack();
-                $message = 'Something went wrong while creating the batch.';
+            if (!empty($invalid_students)) {
+                $message = 'Verification Error: You cannot batch the following students because their Letter or 40% Grade is not verified: ' . implode(', ', $invalid_students);
                 $message_type = 'error';
+            } else {
+                $bs = ($batch_start === '') ? null : $batch_start;
+                $be = ($batch_end === '')   ? null : $batch_end;
+
+                try {
+                    $pdo->beginTransaction();
+
+                    if ($edit_id > 0) {
+                        // UPDATE EXISTING BATCH
+                        $upd = $pdo->prepare("UPDATE payment_batches SET batch_name = ?, semester = ?, year = ?, batch_start_date = ?, batch_end_date = ?, batch_daily_rate = ?, status = 'draft' WHERE batch_id = ?");
+                        $upd->execute([$batch_name, $semester, $year, $bs, $be, $batch_rate, $edit_id]);
+                        $batch_id = $edit_id;
+
+                        // Clear old students to replace with newly selected ones
+                        $del = $pdo->prepare("DELETE FROM payment_requests WHERE batch_id = ?");
+                        $del->execute([$batch_id]);
+
+                        $hist = $pdo->prepare("INSERT INTO batch_status_history (batch_id, status, changed_by, note) VALUES (?, 'draft', ?, 'Batch edited and corrected after rejection')");
+                        $hist->execute([$batch_id, $user_id]);
+                        $log_action = 'EDIT_REJECTED_BATCH';
+
+                    } else {
+                        // CREATE NEW BATCH
+                        $ins = $pdo->prepare("
+                            INSERT INTO payment_batches
+                                (batch_name, semester, year, batch_start_date, batch_end_date, batch_daily_rate, created_by, status)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')
+                        ");
+                        $ins->execute([$batch_name, $semester, $year, $bs, $be, $batch_rate, $user_id]);
+                        $batch_id = (int)$pdo->lastInsertId();
+
+                        $hist = $pdo->prepare("INSERT INTO batch_status_history (batch_id, status, changed_by, note) VALUES (?, 'draft', ?, 'Batch created as draft by CS Department')");
+                        $hist->execute([$batch_id, $user_id]);
+                        $log_action = 'CREATE_BATCH_DRAFT';
+                    }
+
+                    // Insert students
+                    $req_stmt = $pdo->prepare("
+                        INSERT INTO payment_requests (batch_id, student_id, return_id, status)
+                        VALUES (?, ?, ?, 'draft')
+                    ");
+                    $ret_stmt = $pdo->prepare("SELECT return_id FROM internship_returns WHERE student_id = ? ORDER BY return_id DESC LIMIT 1");
+
+                    foreach ($students as $sid) {
+                        $sid = (int)$sid;
+                        if ($sid <= 0) continue;
+
+                        $ret_stmt->execute([$sid]);
+                        $ret = $ret_stmt->fetch();
+                        $return_id = $ret ? (int)$ret['return_id'] : null;
+
+                        $req_stmt->execute([$batch_id, $sid, $return_id]);
+                    }
+
+                    $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, ?, ?, 'payment_batch', ?)");
+                    $log->execute([$user_id, $log_action, $batch_id, $_SERVER['REMOTE_ADDR'] ?? null]);
+
+                    $pdo->commit();
+
+                    header("Location: cs_dept.php?draft=1&batch=$batch_id");
+                    exit;
+
+                } catch (Exception $e) {
+                    $pdo->rollBack();
+                    $message = 'Something went wrong while saving the batch.';
+                    $message_type = 'error';
+                }
             }
         }
     }
 }
 
+// --- FETCH FULLY VERIFIED STUDENTS ONLY ---
 $ready_stmt = $pdo->query("
     SELECT u.user_id, u.full_name, u.institution_id, u.phone, u.email,
            u.bank_name, u.bank_account_number,
@@ -121,40 +182,64 @@ $ready_stmt = $pdo->query("
     INNER JOIN completion_letters cl ON cl.student_id = u.user_id
     LEFT JOIN payment_requests pr
            ON pr.student_id = u.user_id
-          AND pr.status NOT IN ('rejected')
-    WHERE u.role = 'student' AND pr.request_id IS NULL
+          AND pr.status NOT IN ('rejected', 'draft')
+    WHERE u.role = 'student' 
+      AND pr.request_id IS NULL
+      AND cl.is_certified = 1 
+      AND ir.confidential_grade_path IS NOT NULL
     ORDER BY u.full_name ASC
 ");
 $ready_students = $ready_stmt->fetchAll();
 
+$students_for_table = $ready_students;
+
+// If editing, merge in the students from the rejected batch
+if ($edit_id > 0) {
+    $stmt = $pdo->prepare("
+        SELECT u.user_id, u.full_name, u.institution_id, u.phone, u.email,
+               ir.org_name, ir.start_date, ir.end_date,
+               cl.file_path, cl.letter_id
+        FROM users u
+        INNER JOIN payment_requests pr ON pr.student_id = u.user_id
+        LEFT JOIN internship_returns ir ON ir.return_id = pr.return_id
+        LEFT JOIN completion_letters cl ON cl.student_id = u.user_id
+        WHERE pr.batch_id = ?
+    ");
+    $stmt->execute([$edit_id]);
+    $rejected_batch_students = $stmt->fetchAll();
+
+    $merged = [];
+    foreach ($students_for_table as $s) $merged[$s['user_id']] = $s;
+    foreach ($rejected_batch_students as $s) $merged[$s['user_id']] = $s;
+    $students_for_table = array_values($merged);
+    usort($students_for_table, function($a, $b) { return strcmp($a['full_name'], $b['full_name']); });
+}
+
 $missing_phone = 0;
-foreach ($ready_students as $s) {
+foreach ($students_for_table as $s) {
     if (empty($s['phone'])) $missing_phone++;
 }
-// ============ STUDENTS BLOCKED — waiting for letters ============
-$blocked_stmt = $pdo->query("
-    SELECT u.full_name, u.institution_id, ir.submitted_at
+
+// --- FETCH UNVERIFIED STUDENTS FOR WARNING BANNER ---
+$unverified_stmt = $pdo->query("
+    SELECT u.full_name, u.institution_id, cl.is_certified, ir.confidential_grade_path, cl.letter_id
     FROM users u
     INNER JOIN internship_returns ir ON ir.student_id = u.user_id
-    WHERE u.role = 'student'
-      AND NOT EXISTS (
-          SELECT 1 FROM completion_letters cl WHERE cl.student_id = u.user_id
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM payment_requests pr
-          WHERE pr.student_id = u.user_id AND pr.status NOT IN ('rejected')
-      )
-    ORDER BY ir.submitted_at ASC
+    INNER JOIN completion_letters cl ON cl.student_id = u.user_id
+    LEFT JOIN payment_requests pr ON pr.student_id = u.user_id AND pr.status NOT IN ('rejected', 'draft')
+    WHERE u.role = 'student' 
+      AND pr.request_id IS NULL
+      AND (cl.is_certified = 0 OR ir.confidential_grade_path IS NULL)
+    ORDER BY u.full_name ASC
 ");
-$blocked_students = $blocked_stmt->fetchAll();
-
+$unverified_students = $unverified_stmt->fetchAll();
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Create Payment Batch — SIPMS</title>
+    <title><?php echo $edit_id ? 'Edit Batch' : 'Create Batch'; ?> — SIPMS</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
     <?php echo notification_css(); ?>
@@ -185,32 +270,12 @@ $blocked_students = $blocked_stmt->fetchAll();
         .student-table .name { font-weight: 700; color: var(--wcu-navy); font-size: 14px; }
         .student-table .sub-line { font-size: 11px; color: #6B7280; margin-top: 2px; }
         .student-table .sub-line i { color: #9CA3AF; margin-right: 3px; }
-
-        /* ===== VIEW LETTER BUTTON ===== */
-        .letter-link {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            font-weight: 600;
-            text-decoration: none;
-            color: #fff;
-            background: linear-gradient(135deg, #198754 0%, #0F5132 100%);
-            padding: 7px 14px;
-            border-radius: 8px;
-            border: none;
-            box-shadow: 0 3px 10px rgba(25,135,84,0.25);
-            transition: all 0.18s ease;
-            white-space: nowrap;
-        }
-        .letter-link:hover {
-            background: linear-gradient(135deg, #157347 0%, #0B3D26 100%);
-            color: #fff;
-            transform: translateY(-2px);
-            box-shadow: 0 6px 16px rgba(25,135,84,0.35);
-        }
-        .letter-link i { font-size: 14px; }
-
+        .search-wrap { position: relative; flex: 1; max-width: 400px; }
+        .search-wrap i { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: #9CA3AF; font-size: 16px; }
+        .search-wrap input { padding-left: 40px; border-radius: 10px; background: #F8FAFC; }
+        .search-wrap input:focus { background: #fff; }
+        .letter-link { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; text-decoration: none; color: #fff; background: linear-gradient(135deg, #198754 0%, #0F5132 100%); padding: 7px 14px; border-radius: 8px; border: none; box-shadow: 0 3px 10px rgba(25,135,84,0.25); transition: all 0.18s ease; white-space: nowrap; }
+        .letter-link:hover { background: linear-gradient(135deg, #157347 0%, #0B3D26 100%); color: #fff; transform: translateY(-2px); box-shadow: 0 6px 16px rgba(25,135,84,0.35); }
         .bank-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 12px; white-space: nowrap; }
         .bank-ok   { background: #D4F4E0; color: #0F5132; }
         .bank-warn { background: #FFF4DB; color: #8A6300; }
@@ -220,9 +285,7 @@ $blocked_students = $blocked_stmt->fetchAll();
         .btn-back:hover { background: #F4F5F7; color: var(--wcu-navy); }
         .empty { text-align: center; padding: 40px; color: #9CA3AF; font-size: 14px; }
         .warn-strip { background: #FFF4DB; border-left: 4px solid #D4A017; padding: 12px 16px; border-radius: 6px; font-size: 13px; color: #7A5A00; margin-bottom: 16px; }
-        .warn-strip strong { color: #4A3800; }
-        .draft-strip { background: #EEF3F9; border-left: 4px solid var(--wcu-navy); padding: 12px 16px; border-radius: 6px; font-size: 13px; color: #1E40AF; margin-bottom: 16px; }
-        .draft-strip strong { color: var(--wcu-navy); }
+        .draft-strip { background: #FEF2F3; border-left: 4px solid #dc3545; padding: 12px 16px; border-radius: 6px; font-size: 13px; color: #842029; margin-bottom: 16px; }
         .calc-box { background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%); border-left: 5px solid var(--wcu-gold); border-radius: 12px; padding: 20px 24px; margin-top: 18px; }
         .calc-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; font-size: 14px; border-bottom: 1px dashed rgba(27,58,92,0.15); }
         .calc-row:last-child { border-bottom: none; padding-top: 14px; margin-top: 6px; border-top: 2px solid var(--wcu-navy); }
@@ -231,7 +294,6 @@ $blocked_students = $blocked_stmt->fetchAll();
         .calc-row.total .v { font-size: 22px; color: #198754; }
         .calc-row.total .k { font-weight: 700; color: var(--wcu-navy); font-size: 15px; }
         .hint-line { font-size: 12px; color: #6B7280; margin-top: 6px; }
-        @media (max-width: 700px) { .topbar-title { font-size: 13px; } .topbar-sub { display: none; } .student-table { font-size: 12px; } }
     </style>
 </head>
 <body>
@@ -241,7 +303,7 @@ $blocked_students = $blocked_stmt->fetchAll();
         <img src="assets/images/wcu-logo.png" alt="WCU">
         <div>
             <div class="topbar-title">Wachemo University — SIPMS</div>
-            <div class="topbar-sub">Create Payment Batch</div>
+            <div class="topbar-sub"><?php echo $edit_id ? 'Edit Rejected Batch' : 'Create Payment Batch'; ?></div>
         </div>
         <div class="topbar-right">
             <a href="cs_dept.php"><i class="bi bi-arrow-left"></i> CS Panel</a>
@@ -252,8 +314,8 @@ $blocked_students = $blocked_stmt->fetchAll();
 
 <main class="container-main">
 
-    <div class="page-title">Create Payment Batch</div>
-    <div class="page-sub">Build the batch as a draft, review it, then forward it to the College Office.</div>
+    <div class="page-title"><?php echo $edit_id ? 'Edit Rejected Batch #' . $edit_id : 'Create Payment Batch'; ?></div>
+    <div class="page-sub"><?php echo $edit_id ? 'Fix the issues and resubmit the batch for approval.' : 'Build the batch as a draft, review it, then forward it to the College Office.'; ?></div>
 
     <?php if ($message): ?>
         <div class="alert <?php echo $message_type === 'success' ? 'alert-success' : 'alert-danger'; ?>" style="font-size:14px;">
@@ -261,79 +323,93 @@ $blocked_students = $blocked_stmt->fetchAll();
         </div>
     <?php endif; ?>
 
-    <?php if (empty($ready_students)): ?>
+    <!-- NEW: UNVERIFIED STUDENTS WARNING -->
+    <?php if (!empty($unverified_students)): ?>
+        <div class="form-card" style="background: #FFF8E1; border-left: 5px solid #D4A017; padding: 20px 24px; margin-bottom: 24px;">
+            <div style="display:flex;align-items:flex-start;gap:14px;">
+                <i class="bi bi-exclamation-triangle-fill" style="font-size:26px;color:#D4A017;flex-shrink:0;"></i>
+                <div style="flex:1;">
+                    <h6 style="color:#7A5A00;font-weight:700;font-size:15px;margin-bottom:8px;">
+                        <?php echo count($unverified_students); ?> student(s) cannot be batched yet
+                    </h6>
+                    <p style="color:#7A5A00;font-size:13px;margin-bottom:10px;">
+                        You must <strong>Certify the Completion Letter</strong> and <strong>Upload the 40% Grade</strong> for these students before they can be added to a payment batch.
+                    </p>
+                    <ul style="margin:0;padding-left:20px;font-size:13px;color:#7A5A00;line-height:1.8;">
+                        <?php foreach ($unverified_students as $us): ?>
+                            <li>
+                                <strong><?php echo htmlspecialchars($us['full_name']); ?></strong>
+                                (<?php echo htmlspecialchars($us['institution_id']); ?>)
+                                — Missing: 
+                                <?php if (!$us['is_certified']) echo '<span style="color:#dc3545;">Letter Certification</span>'; ?>
+                                <?php if (!$us['is_certified'] && empty($us['confidential_grade_path'])) echo ' & '; ?>
+                                <?php if (empty($us['confidential_grade_path'])) echo '<span style="color:#dc3545;">40% Grade Upload</span>'; ?>
+                                <a href="cs_dept.php" style="font-weight:700;color:var(--wcu-navy);margin-left:6px;text-decoration:underline;">Go to Panel</a>
+                            </li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
 
+    <?php if (empty($students_for_table)): ?>
         <div class="form-card">
             <div class="empty">
                 <i class="bi bi-inbox" style="font-size:36px;color:#D1D5DB;"></i>
                 <p style="margin-top:16px;">No students are currently ready for a new batch.</p>
-                <p style="font-size:13px;">Students must have submitted a return form <strong>and</strong> uploaded a completion letter, and must not already be in an active batch.</p>
+                <p style="font-size:13px;">Students must have their Completion Letter <strong>Certified</strong> and their 40% Grade <strong>Uploaded</strong> before they appear here.</p>
             </div>
             <div style="text-align:center;">
                 <a href="cs_dept.php" class="btn-back">Back to CS Panel</a>
             </div>
         </div>
-
     <?php else: ?>
 
-        <form method="POST" action="create_batch.php" id="batchForm">
+        <form method="POST" action="create_batch.php<?php echo $edit_id ? '?edit='.$edit_id : ''; ?>" id="batchForm">
             <?php echo csrf_field(); ?>
 
             <div class="draft-strip">
-                <strong><i class="bi bi-info-circle-fill"></i> Draft mode:</strong>
-                This batch will be saved as a <strong>draft</strong>. Nothing is sent to the College Office yet.
-                You can review and forward it from the CS Panel when ready.
+                <strong><i class="bi bi-exclamation-triangle-fill"></i> <?php echo $edit_id ? 'Correction Mode:' : 'Draft mode:'; ?></strong>
+                <?php echo $edit_id ? 'This batch was rejected. Fix the details below and save it to send it back to Draft.' : 'This batch will be saved as a draft. Nothing is sent to the College Office yet.'; ?>
             </div>
 
             <div class="form-card">
-                <div class="section-h">
-                    <i class="bi bi-collection"></i> Batch Details
-                </div>
-
+                <div class="section-h"><i class="bi bi-collection"></i> Batch Details</div>
                 <div class="row">
                     <div class="col-md-6 mb-3">
                         <label class="form-label">Batch Name <span class="req">*</span></label>
-                        <input type="text" name="batch_name" class="form-control" required
-                               placeholder="e.g., Batch_2026_3rdYear" value="Batch_<?php echo date('Y'); ?>">
+                        <input type="text" name="batch_name" class="form-control" required value="<?php echo htmlspecialchars($edit_batch['batch_name'] ?? 'Batch_' . date('Y')); ?>">
                     </div>
                     <div class="col-md-3 mb-3">
                         <label class="form-label">Semester <span class="req">*</span></label>
                         <select name="semester" class="form-select" required>
                             <option value="">-- Select --</option>
-                            <option value="First">First</option>
-                            <option value="Second">Second</option>
+                            <option value="First" <?php echo ($edit_batch['semester'] ?? '') === 'First' ? 'selected' : ''; ?>>First</option>
+                            <option value="Second" <?php echo ($edit_batch['semester'] ?? '') === 'Second' ? 'selected' : ''; ?>>Second</option>
                         </select>
                     </div>
                     <div class="col-md-3 mb-3">
                         <label class="form-label">Year <span class="req">*</span></label>
-                        <input type="number" name="year" class="form-control" required
-                               min="2000" max="2100" value="<?php echo date('Y'); ?>">
+                        <input type="number" name="year" class="form-control" required min="2000" max="2100" value="<?php echo htmlspecialchars($edit_batch['year'] ?? date('Y')); ?>">
                     </div>
                 </div>
             </div>
 
             <div class="form-card">
-                <div class="section-h">
-                    <i class="bi bi-cash-coin"></i> Payment Terms
-                </div>
-
+                <div class="section-h"><i class="bi bi-cash-coin"></i> Payment Terms</div>
                 <div class="row">
                     <div class="col-md-4 mb-3">
                         <label class="form-label">Internship Start Date</label>
-                        <input type="date" name="batch_start_date" id="batch_start_date" class="form-control">
-                        <div class="hint-line">Optional. If set, applies to all students.</div>
+                        <input type="date" name="batch_start_date" id="batch_start_date" class="form-control" value="<?php echo htmlspecialchars($edit_batch['batch_start_date'] ?? ''); ?>">
                     </div>
                     <div class="col-md-4 mb-3">
                         <label class="form-label">Internship End Date</label>
-                        <input type="date" name="batch_end_date" id="batch_end_date" class="form-control">
-                        <div class="hint-line">Optional. Must be after start date.</div>
+                        <input type="date" name="batch_end_date" id="batch_end_date" class="form-control" value="<?php echo htmlspecialchars($edit_batch['batch_end_date'] ?? ''); ?>">
                     </div>
                     <div class="col-md-4 mb-3">
                         <label class="form-label">Daily Rate (ETB) <span class="req">*</span></label>
-                        <input type="number" name="batch_daily_rate" id="batch_daily_rate" class="form-control"
-                               min="1" step="0.01" required
-                               value="<?php echo number_format($DEFAULT_DAILY_RATE, 2, '.', ''); ?>">
-                        <div class="hint-line">Default from system settings.</div>
+                        <input type="number" name="batch_daily_rate" id="batch_daily_rate" class="form-control" min="1" step="0.01" required value="<?php echo htmlspecialchars($edit_batch['batch_daily_rate'] ?? number_format($DEFAULT_DAILY_RATE, 2, '.', '')); ?>">
                     </div>
                 </div>
 
@@ -363,65 +439,29 @@ $blocked_students = $blocked_stmt->fetchAll();
 
             <div class="form-card">
                 <div class="section-h">
-                    <i class="bi bi-people"></i> Eligible Students
-                    <span class="count-pill"><?php echo count($ready_students); ?></span>
-                </div>
-                        
-
-            <?php if (!empty($blocked_students)): ?>
-                <div class="form-card" style="background: #FFF8E1; border-left: 5px solid #D4A017; padding: 20px 24px; margin-bottom: 24px;">
-                    <div style="display:flex;align-items:flex-start;gap:14px;">
-                        <i class="bi bi-exclamation-triangle-fill" style="font-size:26px;color:#D4A017;flex-shrink:0;"></i>
-                        <div style="flex:1;">
-                            <h6 style="color:#7A5A00;font-weight:700;font-size:15px;margin-bottom:8px;">
-                                <?php echo count($blocked_students); ?> student(s) cannot be added to this batch yet
-                            </h6>
-                            <p style="color:#7A5A00;font-size:13px;margin-bottom:10px;">
-                                These students submitted their return forms but haven't uploaded completion letters. They must upload before the CS Department can add them to a payment batch.
-                            </p>
-                            <ul style="margin:0;padding-left:20px;font-size:13px;color:#7A5A00;line-height:1.8;">
-                                <?php foreach ($blocked_students as $bs): ?>
-                                    <?php
-                                        $days_waiting = !empty($bs['submitted_at'])
-                                            ? (int)floor((time() - strtotime($bs['submitted_at'])) / 86400)
-                                            : 0;
-                                    ?>
-                                    <li>
-                                        <strong><?php echo htmlspecialchars($bs['full_name']); ?></strong>
-                                        (<?php echo htmlspecialchars($bs['institution_id']); ?>)
-                                        — waiting
-                                        <?php echo $days_waiting == 0 ? 'today' : ($days_waiting . ' day' . ($days_waiting == 1 ? '' : 's')); ?>
-                                    </li>
-                                <?php endforeach; ?>
-                            </ul>
-                        </div>
-                    </div>
-                </div>
-            <?php endif; ?>
-
-            <div class="form-card">
-                <div class="section-h">
-                    <i class="bi bi-people"></i> Eligible Students
-                    <span class="count-pill"><?php echo count($ready_students); ?></span>
+                    <i class="bi bi-people"></i> Eligible Students (Certified &amp; Graded)
+                    <span class="count-pill"><?php echo count($students_for_table); ?></span>
                 </div>
 
-                                <?php if ($missing_phone > 0): ?>
+                <?php if ($missing_phone > 0): ?>
                     <div class="warn-strip">
                         <strong><i class="bi bi-exclamation-triangle-fill"></i> Note:</strong>
-                        <?php echo (int)$missing_phone; ?> student<?php echo $missing_phone == 1 ? '' : 's'; ?>
-                        below <?php echo $missing_phone == 1 ? 'has' : 'have'; ?> no TeleBirr phone number on file.
-                        Finance will not be able to pay them until they add one.
+                        <?php echo (int)$missing_phone; ?> student<?php echo $missing_phone == 1 ? '' : 's'; ?> below <?php echo $missing_phone == 1 ? 'has' : 'have'; ?> no TeleBirr phone number on file. Finance will not be able to pay them until they add one.
                     </div>
                 <?php endif; ?>
 
-                <div class="mb-3">
-                    <label style="font-size:14px;font-weight:600;cursor:pointer;">
-                        <input type="checkbox" id="selectAll"> Select All
-                    </label>
+                <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-3">
+                    <div class="search-wrap">
+                        <i class="bi bi-search"></i>
+                        <input type="text" id="studentSearch" class="form-control" placeholder="Search by name or ID...">
+                    </div>
+                    <div style="font-size:14px; font-weight:600; cursor:pointer; color:var(--wcu-navy);">
+                        <input type="checkbox" id="selectAll" style="cursor:pointer; width:16px; height:16px; vertical-align:middle; margin-right:6px;"> Select All
+                    </div>
                 </div>
 
                 <div class="table-responsive">
-                    <table class="student-table">
+                    <table class="student-table" id="studentTable">
                         <thead>
                             <tr>
                                 <th style="width:36px;"></th>
@@ -433,11 +473,11 @@ $blocked_students = $blocked_stmt->fetchAll();
                             </tr>
                         </thead>
                         <tbody>
-                            <?php foreach ($ready_students as $s): ?>
+                            <?php foreach ($students_for_table as $s): ?>
                                 <?php $has_phone = !empty($s['phone']); ?>
-                                <tr>
+                                <tr class="student-row">
                                     <td>
-                                        <input type="checkbox" name="students[]" value="<?php echo (int)$s['user_id']; ?>" class="student-cb">
+                                        <input type="checkbox" name="students[]" value="<?php echo (int)$s['user_id']; ?>" class="student-cb" <?php echo in_array($s['user_id'], $existing_students) ? 'checked' : ''; ?>>
                                     </td>
                                     <td>
                                         <div class="name"><?php echo htmlspecialchars($s['full_name']); ?></div>
@@ -455,22 +495,21 @@ $blocked_students = $blocked_stmt->fetchAll();
                                         <?php endif; ?>
                                     </td>
                                     <td>
-                                        <div style="font-weight:600;color:#374151;font-size:12px;"><?php echo htmlspecialchars($s['org_name']); ?></div>
-                                        <?php if (!empty($s['supervisor_name'])): ?>
-                                            <div class="sub-line"><i class="bi bi-person"></i><?php echo htmlspecialchars($s['supervisor_name']); ?></div>
+                                        <div style="font-weight:600;color:#374151;font-size:12px;"><?php echo htmlspecialchars($s['org_name'] ?? 'N/A'); ?></div>
+                                        <?php if (!empty($s['start_date'])): ?>
+                                            <div class="sub-line"><i class="bi bi-calendar-range"></i><?php echo htmlspecialchars($s['start_date']); ?> → <?php echo htmlspecialchars($s['end_date']); ?></div>
                                         <?php endif; ?>
-                                        <div class="sub-line"><i class="bi bi-calendar-range"></i><?php echo htmlspecialchars($s['start_date']); ?> → <?php echo htmlspecialchars($s['end_date']); ?></div>
                                     </td>
                                     <td>
                                         <?php if (!empty($s['file_path'])): ?>
                                             <a href="download_letter.php?id=<?php echo (int)$s['letter_id']; ?>" target="_blank" class="letter-link">
-                                                <i class="bi bi-eye-fill"></i> View Letter
+                                                <i class="bi bi-eye-fill"></i> View
                                             </a>
                                         <?php else: ?>
                                             <span style="font-size:11px;color:#9CA3AF;">—</span>
                                         <?php endif; ?>
                                     </td>
-                                                                        <td>
+                                    <td>
                                         <?php if ($has_phone): ?>
                                             <span class="bank-badge bank-ok">
                                                 <i class="bi bi-phone-fill"></i> <?php echo htmlspecialchars($s['phone']); ?>
@@ -490,7 +529,7 @@ $blocked_students = $blocked_stmt->fetchAll();
 
             <div style="display:flex;gap:10px;align-items:center;">
                 <button type="submit" class="btn-primary-wcu" id="submitBtn">
-                    <i class="bi bi-save"></i> Save as Draft
+                    <i class="bi bi-save"></i> <?php echo $edit_id ? 'Save Changes & Reset to Draft' : 'Save as Draft'; ?>
                 </button>
                 <a href="cs_dept.php" class="btn-back">Cancel</a>
             </div>
@@ -505,14 +544,11 @@ $blocked_students = $blocked_stmt->fetchAll();
 const startInput = document.getElementById('batch_start_date');
 const endInput   = document.getElementById('batch_end_date');
 const rateInput  = document.getElementById('batch_daily_rate');
-const students   = document.querySelectorAll('.student-cb');
-const selectAll  = document.getElementById('selectAll');
-
-const elDays      = document.getElementById('calcDays');
-const elRate      = document.getElementById('calcRate');
+const elDays     = document.getElementById('calcDays');
+const elRate     = document.getElementById('calcRate');
 const elPerStudent = document.getElementById('calcPerStudent');
-const elStudents  = document.getElementById('calcStudents');
-const elTotal     = document.getElementById('calcTotal');
+const elStudents = document.getElementById('calcStudents');
+const elTotal    = document.getElementById('calcTotal');
 
 function calculateDays(start, end) {
     if (!start || !end) return 0;
@@ -545,14 +581,53 @@ function updatePreview() {
 if (startInput) startInput.addEventListener('change', updatePreview);
 if (endInput)   endInput.addEventListener('change', updatePreview);
 if (rateInput)  rateInput.addEventListener('input', updatePreview);
-students.forEach(cb => cb.addEventListener('change', updatePreview));
 
-if (selectAll) {
-    selectAll.addEventListener('change', () => {
-        students.forEach(cb => cb.checked = selectAll.checked);
+const searchInput = document.getElementById('studentSearch');
+const selectAllCb = document.getElementById('selectAll');
+const tableRows   = document.querySelectorAll('.student-row');
+
+if (searchInput) {
+    searchInput.addEventListener('input', function() {
+        const query = this.value.toLowerCase().trim();
+        tableRows.forEach(row => {
+            const text = row.innerText.toLowerCase();
+            if (text.includes(query)) { row.style.display = ''; } 
+            else { row.style.display = 'none'; }
+        });
+        selectAllCb.checked = false;
         updatePreview();
     });
 }
+
+if (selectAllCb) {
+    selectAllCb.addEventListener('change', function() {
+        const isChecked = this.checked;
+        tableRows.forEach(row => {
+            if (row.style.display !== 'none') {
+                const cb = row.querySelector('.student-cb');
+                if (cb) cb.checked = isChecked;
+            }
+        });
+        updatePreview();
+    });
+}
+
+document.querySelectorAll('.student-cb').forEach(cb => {
+    cb.addEventListener('change', function() {
+        updatePreview();
+        let visibleChecked = 0, visibleTotal = 0;
+        tableRows.forEach(row => {
+            if (row.style.display !== 'none') {
+                visibleTotal++;
+                const rowCb = row.querySelector('.student-cb');
+                if (rowCb && rowCb.checked) visibleChecked++;
+            }
+        });
+        if (visibleChecked === 0) { selectAllCb.checked = false; selectAllCb.indeterminate = false; }
+        else if (visibleChecked === visibleTotal) { selectAllCb.checked = true; selectAllCb.indeterminate = false; }
+        else { selectAllCb.checked = false; selectAllCb.indeterminate = true; }
+    });
+});
 
 updatePreview();
 </script>

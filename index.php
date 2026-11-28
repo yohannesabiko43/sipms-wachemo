@@ -36,1008 +36,179 @@ if ($last_activity_ts) {
 } else {
     $last_activity_str = 'no activity yet';
 }
-
-// ============ PUBLIC STATUS LOOKUP ============
-$lookup_result = null;
-$lookup_error  = '';
-$lookup_id     = '';
-
-// Clear button
-if (isset($_GET['clear']) && $_GET['clear'] === '1') {
-    unset($_SESSION['lookup_result'], $_SESSION['lookup_id'], $_SESSION['lookup_error']);
-}
-
-// Load stored result (survives page refresh)
-if (isset($_SESSION['lookup_result'])) {
-    $lookup_result = $_SESSION['lookup_result'];
-    $lookup_id     = $_SESSION['lookup_id'] ?? '';
-}
-if (isset($_SESSION['lookup_error'])) {
-    $lookup_error = $_SESSION['lookup_error'];
-    $lookup_id    = $_SESSION['lookup_id'] ?? '';
-}
-
-// Handle new lookup
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id'])) {
-
-    // ---------- CSRF CHECK ----------
-    if (!csrf_verify($_POST['csrf_token'] ?? '')) {
-        unset($_SESSION['lookup_result'], $_SESSION['lookup_id']);
-        $_SESSION['lookup_error'] = 'Security check failed. Please refresh the page and try again.';
-    } else {
-
-        $lookup_id = trim($_POST['lookup_institution_id'] ?? '');
-
-        unset($_SESSION['lookup_result'], $_SESSION['lookup_error']);
-        $_SESSION['lookup_id'] = $lookup_id;
-
-        if ($lookup_id === '') {
-            $_SESSION['lookup_error'] = 'Please enter your student ID.';
-        } else {
-            try {
-                $s = $pdo->prepare("SELECT user_id, full_name, account_status FROM users WHERE institution_id = ? AND role = 'student' LIMIT 1");
-                $s->execute([$lookup_id]);
-                $stu = $s->fetch();
-
-                if (!$stu) {
-                    $_SESSION['lookup_error'] = 'No student found with that ID in the system.';
-                } elseif ($stu['account_status'] !== 'active') {
-                    $_SESSION['lookup_error'] = 'Your account is ' . $stu['account_status'] . '. Contact the CS Department.';
-                } else {
-                    $r = $pdo->prepare("SELECT return_id, submitted_at FROM internship_returns WHERE student_id = ? ORDER BY return_id DESC LIMIT 1");
-                    $r->execute([$stu['user_id']]);
-                    $ret = $r->fetch();
-
-                    $letter_row = $pdo->prepare("SELECT letter_id FROM completion_letters WHERE student_id = ? ORDER BY letter_id DESC LIMIT 1");
-                    $letter_row->execute([$stu['user_id']]);
-                    $letter = $letter_row->fetch();
-
-                    $req_row = $pdo->prepare("SELECT request_id, status FROM payment_requests WHERE student_id = ? ORDER BY request_id DESC LIMIT 1");
-                    $req_row->execute([$stu['user_id']]);
-                    $req = $req_row->fetch();
-
-                    $status_key = 'not_submitted';
-                    if ($req && !empty($req['status'])) $status_key = $req['status'];
-                    elseif ($ret) $status_key = 'submitted';
-
-                    $labels = [
-                        'not_submitted'       => ['Not Submitted', '#9CA3AF'],
-                        'submitted'           => ['Return Form Submitted', '#6B7280'],
-                        'pending_department'  => ['Pending Department', '#2563EB'],
-                        'pending_college'     => ['Pending College Office', '#D4A017'],
-                        'pending_academic_vp' => ['Pending Academic VP', '#2563EB'],
-                        'pending_admin_vp'    => ['Pending Admin VP', '#2563EB'],
-                        'pending_industrial'  => ['Pending Industrial Linkage', '#EA580C'],
-                        'pending_finance'     => ['Pending Finance Office', '#7C3AED'],
-                        'paid'                => ['Paid', '#198754'],
-                        'rejected'            => ['Rejected', '#dc3545'],
-                    ];
-                    $status_label = $labels[$status_key][0] ?? ucfirst(str_replace('_', ' ', $status_key));
-                    $status_color = $labels[$status_key][1] ?? '#6B7280';
-
-                    $_SESSION['lookup_result'] = [
-                        'name'         => $stu['full_name'],
-                        'status_key'   => $status_key,
-                        'status_label' => $status_label,
-                        'status_color' => $status_color,
-                        'has_return'   => (bool)$ret,
-                        'has_letter'   => (bool)$letter,
-                        'submitted_at' => $ret['submitted_at'] ?? null,
-                    ];
-                    $_SESSION['lookup_id'] = $lookup_id;
-                }
-            } catch (Exception $e) {
-                $_SESSION['lookup_error'] = 'Something went wrong. Please try again.';
-            }
-        }
-    }
-
-    header('Location: index.php#track');
-    exit;
-}
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
     <title>SIPMS — Student Internship Payment Management System | Wachemo University</title>
-    <meta name="description" content="Official internship payment portal for Wachemo University Computer Science students. Track your payment status, upload completion letters, and receive payments digitally.">
-    <meta name="keywords" content="SIPMS, Wachemo University, internship payment, student portal, WCU, Ethiopia">
-    <meta name="author" content="Wachemo University — Department of Computer Science">
-
-    <meta property="og:type" content="website">
-    <meta property="og:title" content="SIPMS — Wachemo University Internship Payment Portal">
-    <meta property="og:description" content="Submit your internship return, upload your completion letter, and track your payment — all in one place.">
-    <meta property="og:image" content="assets/images/wcu-logo.png">
-    <meta property="og:site_name" content="Wachemo University SIPMS">
-    <meta name="twitter:card" content="summary_large_image">
-
     <link rel="icon" type="image/png" href="assets/images/wcu-logo.png">
-    <link rel="apple-touch-icon" href="assets/images/wcu-logo.png">
-
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
     <?php echo notification_css(); ?>
     <style>
-        :root {
-            --wcu-navy: #1B3A5C;
-            --wcu-navy-dark: #12283F;
-            --wcu-gold: #D4A017;
-            --wcu-bg: #F7F8FA;
-            --wcu-border: #E5E7EB;
-        }
+        :root { --wcu-navy: #1B3A5C; --wcu-navy-dark: #0F2440; --wcu-gold: #D4A017; --wcu-bg: #F7F8FA; --wcu-border: #E5E7EB; }
         * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            background: var(--wcu-bg);
-            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-            color: #1A1A1A;
-        }
+        html { scroll-behavior: smooth; }
+        body { margin: 0; background: var(--wcu-bg); font-family: 'Segoe UI', system-ui, sans-serif; color: #1A1A1A; padding-top: 76px; /* Space for fixed navbar */ }
 
-        /* ===== HEADER ===== */
-        .topbar {
-            background: var(--wcu-navy);
-            color: #fff;
-            padding: 14px 0;
-            border-bottom: 3px solid var(--wcu-gold);
-        }
-        .topbar-inner {
-            max-width: 1200px; margin: 0 auto; padding: 0 20px;
-            display: flex; align-items: center; gap: 14px;
-        }
-        .topbar img {
-            height: 46px; width: 46px; object-fit: contain;
-            background: #fff; border-radius: 6px; padding: 3px;
-        }
-        .topbar-title { font-size: 16px; font-weight: 700; line-height: 1.15; }
-        .topbar-sub { font-size: 12px; opacity: 0.85; }
-        .topbar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; }
-        .topbar-right a {
-            color: #fff; text-decoration: none;
-            border: 1px solid rgba(255,255,255,0.4);
-            padding: 8px 18px; border-radius: 8px;
-            font-size: 14px; font-weight: 600;
-            transition: background 0.15s;
-        }
-        .topbar-right a:hover { background: rgba(255,255,255,0.12); }
-        .topbar-right a.primary {
-            background: var(--wcu-gold); border-color: var(--wcu-gold); color: #fff;
-        }
-        .topbar-right a.primary:hover { background: #B8860B; border-color: #B8860B; }
-        .topbar-user {
-            font-size: 13px;
-            opacity: 0.9;
-            margin-right: 6px;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-        }
+        /* ===== ENTERPRISE TOP NAVBAR ===== */
+        .site-header { background: var(--wcu-navy); color: #fff; border-bottom: 3px solid var(--wcu-gold); position: fixed; top: 0; left: 0; right: 0; z-index: 1000; height: 73px; display: flex; align-items: center; }
+        .header-inner { max-width: 1200px; margin: 0 auto; padding: 0 20px; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+        
+        .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: #fff; }
+        .brand img { height: 42px; width: 42px; object-fit: contain; background: #fff; border-radius: 6px; padding: 2px; }
+        .brand-text { line-height: 1.15; }
+        .brand-title { font-size: 16px; font-weight: 700; display: block; }
+        .brand-sub { font-size: 11px; opacity: 0.85; display: block; text-transform: uppercase; letter-spacing: 0.5px; }
 
-        /* ===== HERO ===== */
-        .hero {
-            background: linear-gradient(135deg, var(--wcu-navy) 0%, var(--wcu-navy-dark) 100%);
-            color: #fff;
-            padding: 80px 20px 90px;
-            position: relative;
-            overflow: hidden;
-        }
-        .hero::after {
-            content: "";
-            position: absolute;
-            width: 600px; height: 600px;
-            border-radius: 50%;
-            background: rgba(212, 160, 23, 0.06);
-            top: -200px; right: -200px;
-        }
-        .hero-inner { max-width: 900px; margin: 0 auto; text-align: center; position: relative; z-index: 1; }
-        .hero-tag {
-            display: inline-block;
-            background: rgba(255,255,255,0.1);
-            border: 1px solid rgba(255,255,255,0.2);
-            color: #fff;
-            padding: 6px 16px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            letter-spacing: 0.5px;
-            text-transform: uppercase;
-            margin-bottom: 22px;
-        }
-        .hero h1 {
-            font-size: clamp(28px, 5vw, 44px);
-            font-weight: 800;
-            line-height: 1.15;
-            margin-bottom: 20px;
-        }
-        .hero h1 .accent { color: var(--wcu-gold); }
-        .hero p {
-            font-size: clamp(15px, 2vw, 17px);
-            opacity: 0.9;
-            line-height: 1.6;
-            max-width: 700px;
-            margin: 0 auto 20px;
-        }
-        .hero-status {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 13px;
-            color: rgba(255,255,255,0.85);
-            background: rgba(255,255,255,0.06);
-            border: 1px solid rgba(255,255,255,0.12);
-            padding: 6px 14px;
-            border-radius: 20px;
-            margin-bottom: 28px;
-        }
-        .hero-status .dot {
-            width: 8px; height: 8px;
-            background: #22C55E;
-            border-radius: 50%;
-            box-shadow: 0 0 0 3px rgba(34,197,94,0.25);
-            animation: livePulse 2s ease-in-out infinite;
-        }
-        @keyframes livePulse {
-            0%, 100% { box-shadow: 0 0 0 3px rgba(34,197,94,0.25); }
-            50%      { box-shadow: 0 0 0 7px rgba(34,197,94,0.05); }
-        }
-        .hero-actions {
-            display: flex;
-            gap: 12px;
-            justify-content: center;
-            flex-wrap: wrap;
-        }
-        .btn-hero {
-            padding: 14px 32px;
-            border-radius: 10px;
-            font-weight: 700;
-            font-size: 15px;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            transition: all 0.2s;
-            min-height: 52px;
-        }
-        .btn-hero-primary {
-            background: var(--wcu-gold);
-            color: #fff;
-        }
-        .btn-hero-primary:hover { background: #B8860B; color: #fff; transform: translateY(-2px); }
-        .btn-hero-outline {
-            background: transparent;
-            color: #fff;
-            border: 2px solid rgba(255,255,255,0.5);
-        }
-        .btn-hero-outline:hover { background: rgba(255,255,255,0.1); border-color: #fff; color: #fff; }
+        .nav-links { display: flex; gap: 28px; align-items: center; margin: 0; padding: 0; list-style: none; }
+        .nav-links a { color: rgba(255,255,255,0.85); text-decoration: none; font-size: 14px; font-weight: 600; transition: color 0.2s; }
+        .nav-links a:hover { color: var(--wcu-gold); }
+
+        .header-actions { display: flex; align-items: center; gap: 12px; }
+        .btn-nav-login { background: var(--wcu-gold); color: #fff; border: none; padding: 8px 20px; border-radius: 8px; font-weight: 700; font-size: 14px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; transition: background 0.2s; }
+        .btn-nav-login:hover { background: #B8860B; color: #fff; }
+        
+        .user-pill { font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; background: rgba(255,255,255,0.1); padding: 6px 14px; border-radius: 20px; }
+
+        /* Mobile Navbar Toggle */
+        .mobile-toggle { display: none; background: none; border: none; color: #fff; font-size: 26px; cursor: pointer; }
+
+        /* ===== HERO SECTION ===== */
+        .hero { background: #0B132B; position: relative; overflow: hidden; padding: 80px 20px 110px; color: #fff; display: flex; flex-direction: column; align-items: center; text-align: center; }
+        .hero-glow { position: absolute; border-radius: 50%; filter: blur(100px); z-index: 0; pointer-events: none; }
+        .glow-1 { width: 600px; height: 600px; background: rgba(27, 58, 92, 0.8); top: -200px; left: -100px; }
+        .glow-2 { width: 500px; height: 500px; background: rgba(212, 160, 23, 0.15); bottom: -150px; right: -100px; }
+        .hero-grid { position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px); background-size: 40px 40px; z-index: 0; pointer-events: none; }
+        
+        .hero-inner { max-width: 900px; margin: 0 auto; position: relative; z-index: 1; }
+        .hero-title { font-size: clamp(32px, 5vw, 50px); font-weight: 800; line-height: 1.2; margin-bottom: 24px; display: flex; flex-direction: column; gap: 8px; }
+        .hero-title span { display: block; opacity: 0; transform: translateY(30px); animation: slideUpFade 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        .hero-title .line-1 { animation-delay: 0.1s; font-size: 0.4em; letter-spacing: 4px; text-transform: uppercase; color: var(--wcu-gold); font-weight: 700; }
+        .hero-title .line-2 { animation-delay: 0.3s; }
+        .hero-title .line-3 { animation-delay: 0.5s; }
+        .hero-title .accent { color: var(--wcu-gold); text-shadow: 0 0 40px rgba(212,160,23,0.4); }
+        @keyframes slideUpFade { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } }
+
+        .hero p { font-size: clamp(15px, 2vw, 17px); opacity: 0.85; line-height: 1.6; max-width: 700px; margin: 0 auto 30px; animation: fadeInUp 0.8s ease 0.7s both; }
+        .hero-status { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(255,255,255,0.85); background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); padding: 6px 16px; border-radius: 20px; margin-bottom: 32px; animation: fadeInUp 0.8s ease 0.8s both; }
+        .hero-status .dot { width: 8px; height: 8px; background: #22C55E; border-radius: 50%; box-shadow: 0 0 0 3px rgba(34,197,94,0.25); animation: livePulse 2s ease-in-out infinite; }
+        @keyframes livePulse { 0%, 100% { box-shadow: 0 0 0 3px rgba(34,197,94,0.25); } 50% { box-shadow: 0 0 0 7px rgba(34,197,94,0.05); } }
+        
+        .hero-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; animation: fadeInUp 0.8s ease 0.9s both; }
+        @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+        .btn-hero { padding: 14px 32px; border-radius: 12px; font-weight: 700; font-size: 15px; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; transition: all 0.3s; min-height: 54px; }
+        .btn-hero-primary { background: var(--wcu-gold); color: #fff; box-shadow: 0 8px 30px rgba(212,160,23,0.4); }
+        .btn-hero-primary:hover { background: #B8860B; color: #fff; transform: translateY(-3px); box-shadow: 0 12px 40px rgba(212,160,23,0.5); }
 
         /* ===== STATS BAR ===== */
-        .stats-bar {
-            max-width: 1100px;
-            margin: -50px auto 0;
-            padding: 0 20px;
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 16px;
-            position: relative;
-            z-index: 2;
-        }
-        .stat-box {
-            background: #fff;
-            border-radius: 12px;
-            padding: 24px 20px;
-            box-shadow: 0 12px 40px rgba(27,58,92,0.08);
-            text-align: center;
-            border-top: 4px solid var(--wcu-gold);
-        }
-        .stat-box .num {
-            font-size: clamp(24px, 3.5vw, 34px);
-            font-weight: 800;
-            color: var(--wcu-navy);
-            line-height: 1;
-        }
-        .stat-box .lbl {
-            font-size: 12px;
-            color: #6B7280;
-            text-transform: uppercase;
-            letter-spacing: 0.6px;
-            font-weight: 600;
-            margin-top: 8px;
-        }
+        .stats-bar { max-width: 1100px; margin: -40px auto 0; padding: 0 20px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; position: relative; z-index: 3; }
+        .stat-box { background: #fff; border-radius: 12px; padding: 24px 20px; box-shadow: 0 12px 40px rgba(27,58,92,0.08); text-align: center; border-top: 4px solid var(--wcu-gold); transition: transform 0.3s; }
+        .stat-box:hover { transform: translateY(-5px); }
+        .stat-box .num { font-size: clamp(24px, 3.5vw, 34px); font-weight: 800; color: var(--wcu-navy); line-height: 1; }
+        .stat-box .lbl { font-size: 12px; color: #6B7280; text-transform: uppercase; letter-spacing: 0.6px; font-weight: 600; margin-top: 8px; }
 
         /* ===== SECTIONS ===== */
-        .section { padding: 70px 20px; }
+        .section { padding: 80px 20px; }
         .section-inner { max-width: 1100px; margin: 0 auto; }
-        .section-title {
-            text-align: center;
-            color: var(--wcu-navy);
-            font-size: clamp(22px, 3.5vw, 30px);
-            font-weight: 800;
-            margin-bottom: 12px;
-        }
-        .section-sub {
-            text-align: center;
-            color: #6B7280;
-            font-size: 15px;
-            max-width: 640px;
-            margin: 0 auto 48px;
-            line-height: 1.6;
-        }
-
-        /* ===== TRACK STATUS BOX ===== */
-        .track-section {
-            background: #fff;
-            padding: 60px 20px;
-            border-top: 1px solid var(--wcu-border);
-            border-bottom: 1px solid var(--wcu-border);
-        }
-        .track-card {
-            max-width: 720px;
-            margin: 0 auto;
-            background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%);
-            border-radius: 16px;
-            padding: 36px 32px;
-            box-shadow: 0 12px 40px rgba(27,58,92,0.08);
-            border: 1px solid var(--wcu-border);
-        }
-        .track-card h3 {
-            color: var(--wcu-navy);
-            font-weight: 800;
-            font-size: clamp(20px, 3vw, 24px);
-            margin-bottom: 6px;
-            text-align: center;
-        }
-        .track-card .sub {
-            color: #4B5563;
-            font-size: 14px;
-            text-align: center;
-            margin-bottom: 24px;
-        }
-        .track-form {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-        .track-form input {
-            flex: 1;
-            min-width: 200px;
-            padding: 14px 16px;
-            border: 1.5px solid var(--wcu-border);
-            border-radius: 10px;
-            background: #fff;
-            font-size: 15px;
-            outline: none;
-            transition: border-color 0.2s, box-shadow 0.2s;
-        }
-        .track-form input:focus {
-            border-color: var(--wcu-navy);
-            box-shadow: 0 0 0 4px rgba(27,58,92,0.08);
-        }
-        .track-form button {
-            background: var(--wcu-navy);
-            color: #fff;
-            border: none;
-            padding: 14px 26px;
-            border-radius: 10px;
-            font-weight: 700;
-            font-size: 15px;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            cursor: pointer;
-            transition: background 0.15s;
-            min-height: 52px;
-        }
-        .track-form button:hover { background: var(--wcu-navy-dark); }
-
-        .track-clear {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 14px 22px;
-            border-radius: 10px;
-            border: 1.5px solid var(--wcu-border);
-            background: #fff;
-            color: #6B7280;
-            font-weight: 600;
-            font-size: 14px;
-            text-decoration: none;
-            min-height: 52px;
-            transition: all 0.15s;
-        }
-        .track-clear:hover {
-            background: #F4F5F7;
-            color: #374151;
-            border-color: #9CA3AF;
-        }
-
-        .lookup-error {
-            background: #FEF2F3;
-            border-left: 4px solid #dc3545;
-            color: #842029;
-            padding: 12px 16px;
-            border-radius: 8px;
-            font-size: 14px;
-            margin-top: 16px;
-        }
-        .lookup-success {
-            background: #fff;
-            border: 1px solid var(--wcu-border);
-            border-radius: 12px;
-            padding: 20px 22px;
-            margin-top: 20px;
-            animation: lookupIn 0.4s ease both;
-        }
-        @keyframes lookupIn {
-            from { opacity: 0; transform: translateY(8px); }
-            to   { opacity: 1; transform: translateY(0); }
-        }
-        .lookup-success .name {
-            color: var(--wcu-navy);
-            font-weight: 700;
-            font-size: 16px;
-            margin-bottom: 4px;
-        }
-        .lookup-success .meta-line {
-            font-size: 13px;
-            color: #6B7280;
-            margin-bottom: 12px;
-        }
-        .lookup-status-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            padding: 8px 16px;
-            border-radius: 20px;
-            font-weight: 700;
-            font-size: 14px;
-            color: #fff;
-            margin-bottom: 12px;
-        }
-        .lookup-checklist {
-            display: flex;
-            gap: 20px;
-            flex-wrap: wrap;
-            font-size: 13px;
-            margin-top: 10px;
-            padding-top: 14px;
-            border-top: 1px dashed var(--wcu-border);
-        }
-        .lookup-checklist .item {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            color: #4B5563;
-        }
-        .lookup-checklist .item.ok i { color: #198754; }
-        .lookup-checklist .item.pending i { color: #D4A017; }
-        .lookup-hint {
-            font-size: 12px;
-            color: #6B7280;
-            margin-top: 14px;
-            text-align: center;
-        }
-        .lookup-hint a {
-            color: var(--wcu-navy);
-            font-weight: 700;
-            text-decoration: none;
-        }
-        .lookup-hint a:hover { text-decoration: underline; }
+        .section-title { text-align: center; color: var(--wcu-navy); font-size: clamp(24px, 3.5vw, 32px); font-weight: 800; margin-bottom: 12px; }
+        .section-sub { text-align: center; color: #6B7280; font-size: 15px; max-width: 640px; margin: 0 auto 48px; line-height: 1.6; }
 
         /* ===== WORKFLOW STRIP ===== */
-        .workflow-strip {
-            background: #fff;
-            padding: 60px 20px;
-        }
+        .workflow-strip { background: #fff; padding: 60px 20px; }
         .workflow-inner { max-width: 1200px; margin: 0 auto; }
-        .workflow-line {
-            display: flex;
-            align-items: flex-start;
-            justify-content: space-between;
-            gap: 8px;
-            flex-wrap: nowrap;
-            overflow-x: auto;
-            padding: 20px 0;
-            scrollbar-width: thin;
-        }
-        .workflow-node {
-            flex: 1 0 120px;
-            min-width: 120px;
-            text-align: center;
-            position: relative;
-        }
-        .workflow-node .circle {
-            width: 56px; height: 56px;
-            margin: 0 auto 12px;
-            background: #fff;
-            border: 2px solid var(--wcu-border);
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 22px;
-            color: var(--wcu-navy);
-            position: relative;
-            z-index: 2;
-            transition: all 0.25s;
-        }
-        .workflow-node:hover .circle {
-            border-color: var(--wcu-gold);
-            transform: translateY(-4px);
-            box-shadow: 0 8px 20px rgba(27,58,92,0.1);
-        }
-        .workflow-node .label {
-            font-size: 12.5px;
-            font-weight: 700;
-            color: var(--wcu-navy);
-            line-height: 1.3;
-            margin-bottom: 2px;
-        }
-        .workflow-node .order {
-            font-size: 10px;
-            color: #9CA3AF;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            font-weight: 600;
-        }
-        .workflow-node:not(:last-child)::after {
-            content: "";
-            position: absolute;
-            top: 27px;
-            left: calc(50% + 34px);
-            right: calc(-50% + 34px);
-            height: 2px;
-            background: repeating-linear-gradient(to right, var(--wcu-border) 0 6px, transparent 6px 12px);
-            z-index: 1;
-        }
-        .workflow-node.paid-node .circle {
-            background: #198754;
-            color: #fff;
-            border-color: #198754;
-        }
-        .workflow-final {
-            margin-top: 24px;
-            text-align: center;
-            font-size: 13px;
-            color: #6B7280;
-        }
+        .workflow-line { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: nowrap; overflow-x: auto; padding: 20px 0; scrollbar-width: thin; }
+        .workflow-node { flex: 1 0 120px; min-width: 120px; text-align: center; position: relative; }
+        .workflow-node .circle { width: 56px; height: 56px; margin: 0 auto 12px; background: #fff; border: 2px solid var(--wcu-border); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--wcu-navy); position: relative; z-index: 2; transition: all 0.25s; }
+        .workflow-node:hover .circle { border-color: var(--wcu-gold); transform: translateY(-4px); box-shadow: 0 8px 20px rgba(27,58,92,0.1); }
+        .workflow-node .label { font-size: 12.5px; font-weight: 700; color: var(--wcu-navy); line-height: 1.3; margin-bottom: 2px; }
+        .workflow-node .order { font-size: 10px; color: #9CA3AF; text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; }
+        .workflow-node:not(:last-child)::after { content: ""; position: absolute; top: 27px; left: calc(50% + 34px); right: calc(-50% + 34px); height: 2px; background: repeating-linear-gradient(to right, var(--wcu-border) 0 6px, transparent 6px 12px); z-index: 1; }
+        .workflow-node.paid-node .circle { background: #198754; color: #fff; border-color: #198754; }
+        .workflow-final { margin-top: 24px; text-align: center; font-size: 13px; color: #6B7280; }
         .workflow-final strong { color: var(--wcu-navy); }
 
-        /* About card */
-        .about-card {
-            background: #fff;
-            border-radius: 14px;
-            padding: 40px 44px;
-            box-shadow: 0 8px 30px rgba(27,58,92,0.05);
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 40px;
-            align-items: center;
-        }
-        .about-card h3 {
-            color: var(--wcu-navy);
-            font-weight: 700;
-            font-size: 20px;
-            margin-bottom: 14px;
-        }
-        .about-card p { font-size: 15px; line-height: 1.7; color: #4B5563; margin-bottom: 14px; }
-        .about-card ul { list-style: none; padding: 0; margin: 0; }
-        .about-card li {
-            display: flex; gap: 10px;
-            margin-bottom: 12px;
-            font-size: 14px;
-            color: #374151;
-            line-height: 1.5;
-        }
-        .about-card li i {
-            color: var(--wcu-gold);
-            font-size: 18px;
-            flex-shrink: 0;
-            margin-top: 1px;
-        }
-        .about-visual {
-            background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%);
-            border-radius: 14px;
-            padding: 32px;
-            text-align: center;
-        }
-        .about-visual .big-icon {
-            width: 100px; height: 100px;
-            background: #fff;
-            color: var(--wcu-navy);
-            border-radius: 24px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 48px;
-            margin: 0 auto 20px;
-            box-shadow: 0 10px 30px rgba(27,58,92,0.1);
-        }
-        .about-visual p { font-size: 14px; color: var(--wcu-navy); font-weight: 600; margin: 0; }
-
-        /* Features */
+        /* ===== FEATURES ===== */
         .features { background: #fff; }
-        .feature-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 20px;
-        }
-        .feature-card {
-            background: #F7F8FA;
-            border: 1px solid var(--wcu-border);
-            border-radius: 14px;
-            padding: 28px 24px;
-            transition: all 0.2s;
-        }
-        .feature-card:hover {
-            border-color: var(--wcu-gold);
-            transform: translateY(-4px);
-            box-shadow: 0 12px 30px rgba(27,58,92,0.08);
-        }
-        .feature-card .icon {
-            width: 52px; height: 52px;
-            background: #fff;
-            color: var(--wcu-navy);
-            border-radius: 12px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 24px;
-            margin-bottom: 16px;
-            border: 1px solid var(--wcu-border);
-        }
-        .feature-card h4 {
-            color: var(--wcu-navy);
-            font-size: 16px;
-            font-weight: 700;
-            margin-bottom: 8px;
-        }
+        .feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+        .feature-card { background: #F7F8FA; border: 1px solid var(--wcu-border); border-radius: 14px; padding: 28px 24px; transition: all 0.2s; }
+        .feature-card:hover { border-color: var(--wcu-gold); transform: translateY(-4px); box-shadow: 0 12px 30px rgba(27,58,92,0.08); }
+        .feature-card .icon { width: 52px; height: 52px; background: #fff; color: var(--wcu-navy); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 24px; margin-bottom: 16px; border: 1px solid var(--wcu-border); }
+        .feature-card h4 { color: var(--wcu-navy); font-size: 16px; font-weight: 700; margin-bottom: 8px; }
         .feature-card p { font-size: 13px; color: #6B7280; line-height: 1.6; margin: 0; }
 
-        /* How It Works */
+        /* ===== HOW IT WORKS ===== */
         .how { background: #F7F8FA; }
-        .steps {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 24px;
-            position: relative;
-        }
-        .step-box {
-            background: #fff;
-            border-radius: 14px;
-            padding: 32px 24px;
-            text-align: center;
-            box-shadow: 0 8px 30px rgba(27,58,92,0.05);
-            position: relative;
-        }
-        .step-box .step-num {
-            width: 44px; height: 44px;
-            background: var(--wcu-navy);
-            color: #fff;
-            border-radius: 50%;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 18px; font-weight: 800;
-            margin: 0 auto 16px;
-        }
-        .step-box h4 {
-            color: var(--wcu-navy);
-            font-size: 16px;
-            font-weight: 700;
-            margin-bottom: 8px;
-        }
+        .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 24px; position: relative; }
+        .step-box { background: #fff; border-radius: 14px; padding: 32px 24px; text-align: center; box-shadow: 0 8px 30px rgba(27,58,92,0.05); position: relative; }
+        .step-box .step-num { width: 44px; height: 44px; background: var(--wcu-navy); color: #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 800; margin: 0 auto 16px; }
+        .step-box h4 { color: var(--wcu-navy); font-size: 16px; font-weight: 700; margin-bottom: 8px; }
         .step-box p { font-size: 13px; color: #6B7280; line-height: 1.6; margin: 0; }
 
-        /* FAQ */
+        /* ===== FAQ ===== */
         .faq { background: #fff; }
         .faq-list { max-width: 800px; margin: 0 auto; }
-        .faq-item {
-            background: #F7F8FA;
-            border: 1px solid var(--wcu-border);
-            border-radius: 12px;
-            margin-bottom: 12px;
-            overflow: hidden;
-            transition: border-color 0.2s;
-        }
+        .faq-item { background: #F7F8FA; border: 1px solid var(--wcu-border); border-radius: 12px; margin-bottom: 12px; overflow: hidden; transition: border-color 0.2s; }
         .faq-item:hover { border-color: var(--wcu-gold); }
         .faq-item input { display: none; }
-        .faq-item label {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 18px 22px;
-            font-weight: 700;
-            font-size: 15px;
-            color: var(--wcu-navy);
-            cursor: pointer;
-            user-select: none;
-        }
-        .faq-item label .chev {
-            margin-left: auto;
-            font-size: 16px;
-            transition: transform 0.25s;
-            color: var(--wcu-gold);
-        }
+        .faq-item label { display: flex; align-items: center; gap: 12px; padding: 18px 22px; font-weight: 700; font-size: 15px; color: var(--wcu-navy); cursor: pointer; user-select: none; }
+        .faq-item label .chev { margin-left: auto; font-size: 16px; transition: transform 0.25s; color: var(--wcu-gold); }
         .faq-item input:checked + label .chev { transform: rotate(180deg); }
-        .faq-item .answer {
-            max-height: 0;
-            overflow: hidden;
-            transition: max-height 0.35s ease, padding 0.35s ease;
-            font-size: 14px;
-            line-height: 1.7;
-            color: #4B5563;
-            padding: 0 22px;
-        }
-        .faq-item input:checked ~ .answer {
-            max-height: 400px;
-            padding: 0 22px 20px;
-        }
+        .faq-item .answer { max-height: 0; overflow: hidden; transition: max-height 0.35s ease, padding 0.35s ease; font-size: 14px; line-height: 1.7; color: #4B5563; padding: 0 22px; }
+        .faq-item input:checked ~ .answer { max-height: 400px; padding: 0 22px 20px; }
 
-        /* For Staff banner */
-        .staff-banner {
-            background: linear-gradient(135deg, var(--wcu-navy) 0%, var(--wcu-navy-dark) 100%);
-            color: #fff;
-            padding: 28px 24px;
-            border-radius: 14px;
-            max-width: 1100px;
-            margin: 0 auto;
-            display: flex;
-            align-items: center;
-            gap: 20px;
-            flex-wrap: wrap;
-            box-shadow: 0 12px 32px rgba(27,58,92,0.12);
-        }
-        .staff-banner .sico {
-            width: 56px; height: 56px;
-            background: rgba(255,255,255,0.1);
-            border: 1px solid rgba(255,255,255,0.15);
-            border-radius: 14px;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 26px;
-            color: var(--wcu-gold);
-            flex-shrink: 0;
-        }
-        .staff-banner .scontent { flex: 1; min-width: 220px; }
-        .staff-banner h4 {
-            color: #fff;
-            font-weight: 700;
-            font-size: 17px;
-            margin-bottom: 4px;
-        }
-        .staff-banner p {
-            color: rgba(255,255,255,0.85);
-            font-size: 13.5px;
-            line-height: 1.6;
-            margin: 0;
-        }
-        .staff-banner .sbtn {
-            background: var(--wcu-gold);
-            color: #fff;
-            padding: 12px 22px;
-            border-radius: 10px;
-            font-weight: 700;
-            font-size: 14px;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            white-space: nowrap;
-            transition: background 0.15s;
-        }
-        .staff-banner .sbtn:hover { background: #B8860B; }
-
-        /* Contact / Help */
-        .contact {
-            background: #fff;
-            padding: 50px 20px;
-            border-top: 1px solid var(--wcu-border);
-            border-bottom: 1px solid var(--wcu-border);
-        }
-        .contact-inner {
-            max-width: 900px;
-            margin: 0 auto;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 20px;
-            flex-wrap: wrap;
-        }
-        .contact-inner h4 {
-            color: var(--wcu-navy);
-            font-weight: 700;
-            font-size: 18px;
-            margin-bottom: 6px;
-        }
-        .contact-inner p { font-size: 14px; color: #6B7280; margin: 0; line-height: 1.7; }
-        .contact-inner p a {
-            color: var(--wcu-navy); font-weight: 600; text-decoration: none;
-        }
-        .contact-inner p a:hover { text-decoration: underline; }
+        /* ===== CONTACT ===== */
+        .contact { background: #fff; padding: 50px 20px; border-top: 1px solid var(--wcu-border); border-bottom: 1px solid var(--wcu-border); }
+        .contact-inner { max-width: 900px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+        .contact h4 { color: var(--wcu-navy); font-weight: 700; font-size: 18px; margin-bottom: 6px; }
+        .contact p { font-size: 14px; color: #6B7280; margin: 0; line-height: 1.7; }
+        .contact a { color: var(--wcu-navy); font-weight: 600; text-decoration: none; }
 
         /* ===== FOOTER ===== */
-        .site-footer {
-            background: var(--wcu-navy-dark);
-            color: #fff;
-            padding: 60px 20px 24px;
-            position: relative;
-        }
-        .site-footer::before {
-            content: "";
-            position: absolute;
-            top: 0; left: 0; right: 0;
-            height: 3px;
-            background: linear-gradient(90deg, var(--wcu-gold) 0%, #B8860B 50%, var(--wcu-gold) 100%);
-        }
-        .footer-inner {
-            max-width: 1150px;
-            margin: 0 auto;
-            display: grid;
-            grid-template-columns: 1.5fr 1fr 1.3fr 1.3fr;
-            gap: 40px;
-        }
-        .footer-brand {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            margin-bottom: 18px;
-        }
-        .footer-brand img {
-            height: 50px;
-            width: 50px;
-            object-fit: contain;
-            background: #fff;
-            border-radius: 10px;
-            padding: 5px;
-            flex-shrink: 0;
-        }
-        .footer-brand .name {
-            font-size: 15px;
-            font-weight: 700;
-            line-height: 1.2;
-        }
-        .footer-brand .sub {
-            font-size: 11px;
-            opacity: 0.7;
-            margin-top: 3px;
-            letter-spacing: 0.4px;
-        }
-        .footer-col h5 {
-            font-size: 12px;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            color: var(--wcu-gold);
-            margin-bottom: 18px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid rgba(212,160,23,0.25);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .footer-col h5 i { font-size: 13px; }
-        .footer-col > p {
-            font-size: 13px;
-            color: rgba(255,255,255,0.75);
-            line-height: 1.75;
-            margin-bottom: 10px;
-        }
-        .footer-col > a {
-            font-size: 13.5px;
-            color: rgba(255,255,255,0.78);
-            line-height: 1.8;
-            text-decoration: none;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            padding: 4px 0;
-            transition: color 0.15s, transform 0.15s;
-        }
-        .footer-col > a:hover {
-            color: var(--wcu-gold);
-            transform: translateX(3px);
-        }
-        .footer-col > a i {
-            font-size: 12px;
-            opacity: 0.6;
-        }
-        .footer-contact-item {
-            display: flex;
-            gap: 12px;
-            align-items: flex-start;
-            margin-bottom: 12px;
-            font-size: 13px;
-            color: rgba(255,255,255,0.82);
-            line-height: 1.5;
-        }
-        .footer-contact-item i {
-            color: var(--wcu-gold);
-            font-size: 15px;
-            margin-top: 3px;
-            flex-shrink: 0;
-            width: 18px;
-            text-align: center;
-        }
-        .footer-contact-item a,
-        .footer-contact-item span {
-            color: rgba(255,255,255,0.82);
-            text-decoration: none;
-            transition: color 0.15s;
-            word-break: break-word;
-        }
+        .site-footer { background: var(--wcu-navy-dark); color: #fff; padding: 60px 20px 24px; position: relative; }
+        .site-footer::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, var(--wcu-gold) 0%, #B8860B 50%, var(--wcu-gold) 100%); }
+        .footer-inner { max-width: 1150px; margin: 0 auto; display: grid; grid-template-columns: 1.5fr 1fr 1.3fr 1.3fr; gap: 40px; }
+        .footer-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+        .footer-brand img { height: 50px; width: 50px; object-fit: contain; background: #fff; border-radius: 10px; padding: 5px; flex-shrink: 0; }
+        .footer-brand .name { font-size: 15px; font-weight: 700; line-height: 1.2; }
+        .footer-brand .sub { font-size: 11px; opacity: 0.7; margin-top: 3px; letter-spacing: 0.4px; }
+        .footer-col h5 { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: var(--wcu-gold); margin-bottom: 18px; padding-bottom: 10px; border-bottom: 1px solid rgba(212,160,23,0.25); display: flex; align-items: center; gap: 8px; }
+        .footer-col > p { font-size: 13px; color: rgba(255,255,255,0.75); line-height: 1.75; margin-bottom: 10px; }
+        .footer-col > a { font-size: 13.5px; color: rgba(255,255,255,0.78); line-height: 1.8; text-decoration: none; display: flex; align-items: center; gap: 8px; padding: 4px 0; transition: color 0.15s, transform 0.15s; }
+        .footer-col > a:hover { color: var(--wcu-gold); transform: translateX(3px); }
+        .footer-contact-item { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px; font-size: 13px; color: rgba(255,255,255,0.82); line-height: 1.5; }
+        .footer-contact-item i { color: var(--wcu-gold); font-size: 15px; margin-top: 3px; flex-shrink: 0; width: 18px; text-align: center; }
+        .footer-contact-item a { color: rgba(255,255,255,0.82); text-decoration: none; }
         .footer-contact-item a:hover { color: var(--wcu-gold); }
-        .footer-socials {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-            margin-top: 18px;
-        }
-        .footer-social {
-            width: 42px;
-            height: 42px;
-            border-radius: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            background: rgba(255,255,255,0.06);
-            border: 1px solid rgba(255,255,255,0.12);
-            color: #fff;
-            font-size: 18px;
-            text-decoration: none;
-            transition: all 0.2s ease;
-        }
-        .footer-social:hover {
-            background: var(--wcu-gold);
-            border-color: var(--wcu-gold);
-            color: #fff;
-            transform: translateY(-3px);
-            box-shadow: 0 8px 20px rgba(212,160,23,0.3);
-        }
-        .footer-bottom {
-            max-width: 1150px;
-            margin: 44px auto 0;
-            padding-top: 22px;
-            border-top: 1px solid rgba(255,255,255,0.1);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 16px;
-            flex-wrap: wrap;
-            font-size: 12.5px;
-            color: rgba(255,255,255,0.55);
-        }
-        .footer-bottom .made-by {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .footer-bottom .made-by i {
-            color: var(--wcu-gold);
-            font-size: 13px;
-        }
+        .footer-bottom { max-width: 1150px; margin: 44px auto 0; padding-top: 22px; border-top: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: rgba(255,255,255,0.55); }
 
         /* Responsive */
         @media (max-width: 900px) {
-            .about-card { grid-template-columns: 1fr; padding: 30px 24px; gap: 24px; }
             .stats-bar { grid-template-columns: repeat(2, 1fr); }
             .footer-inner { grid-template-columns: 1fr 1fr; gap: 32px; }
             .workflow-line { flex-wrap: wrap; justify-content: center; }
             .workflow-node:not(:last-child)::after { display: none; }
             .workflow-node { flex: 0 0 calc(33% - 12px); min-width: 110px; }
+            
+            /* Mobile Navbar */
+            .nav-links { display: none; position: absolute; top: 73px; left: 0; right: 0; background: var(--wcu-navy-dark); flex-direction: column; padding: 20px; gap: 16px; border-bottom: 3px solid var(--wcu-gold); }
+            .nav-links.active { display: flex; }
+            .mobile-toggle { display: block; }
+            .header-actions .user-pill { display: none; }
         }
         @media (max-width: 700px) {
-            .hero { padding: 60px 20px 70px; }
-            .hero-actions { flex-direction: column; align-items: stretch; }
-            .btn-hero { justify-content: center; }
-            .topbar-title { font-size: 14px; }
-            .topbar-sub { display: none; }
-            .topbar-right a { padding: 6px 12px; font-size: 13px; }
+            .hero { padding: 60px 20px 90px; }
             .section { padding: 50px 20px; }
-            .contact-inner { text-align: center; justify-content: center; }
-            .track-form { flex-direction: column; }
-            .track-form button { justify-content: center; }
             .workflow-node { flex: 0 0 calc(50% - 8px); }
-            .staff-banner { flex-direction: column; text-align: center; }
-            .staff-banner .scontent { text-align: center; }
+            .hero-title { font-size: 28px; }
+            .hero-title .line-1 { letter-spacing: 2px; }
         }
         @media (max-width: 600px) {
             .footer-inner { grid-template-columns: 1fr; gap: 30px; }
             .footer-bottom { justify-content: center; text-align: center; flex-direction: column; }
+            .contact-inner { text-align: center; justify-content: center; }
         }
         @media (max-width: 480px) {
             .stats-bar { grid-template-columns: 1fr; }
@@ -1047,46 +218,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
 </head>
 <body>
 
-<!-- ============ TOP BAR ============ -->
-<header class="topbar">
-    <div class="topbar-inner">
-        <img src="assets/images/wcu-logo.png" alt="Wachemo University logo">
-        <div>
-            <div class="topbar-title">Wachemo University</div>
-            <div class="topbar-sub">Student Internship Payment Management System</div>
-        </div>
-        <div class="topbar-right">
+<!-- ============ ENTERPRISE TOP NAVBAR ============ -->
+<header class="site-header">
+    <div class="header-inner">
+        <!-- Brand -->
+        <a href="#home" class="brand">
+            <img src="assets/images/wcu-logo.png" alt="WCU Logo">
+            <div class="brand-text">
+                <span class="brand-title">Wachemo University</span>
+                <span class="brand-sub">SIPMS Portal</span>
+            </div>
+        </a>
+
+        <!-- Navigation Links -->
+        <ul class="nav-links" id="navLinks">
+            <li><a href="#home">Home</a></li>
+            <li><a href="#workflow">Workflow</a></li>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#how">How It Works</a></li>
+            <li><a href="#faq">FAQ</a></li>
+            <li><a href="#contact">Contact</a></li>
+        </ul>
+
+        <!-- Action Buttons -->
+        <div class="header-actions">
             <?php if ($is_logged_in): ?>
-                <span class="topbar-user"><i class="bi bi-person-circle"></i> <?php echo htmlspecialchars($session_user_name); ?></span>
-                <a href="dashboard.php" class="primary"><i class="bi bi-speedometer2"></i> Go to Dashboard</a>
+                <span class="user-pill"><i class="bi bi-person-circle"></i> <?php echo htmlspecialchars($session_user_name); ?></span>
+                <a href="dashboard.php" class="btn-nav-login"><i class="bi bi-speedometer2"></i> Dashboard</a>
             <?php else: ?>
-                <a href="register.php"><i class="bi bi-person-plus"></i> Register</a>
-                <a href="login.php" class="primary"><i class="bi bi-box-arrow-in-right"></i> Login</a>
+                <a href="login.php" class="btn-nav-login"><i class="bi bi-box-arrow-in-right"></i> Sign In</a>
             <?php endif; ?>
+            
+            <!-- Mobile Toggle -->
+            <button class="mobile-toggle" onclick="document.getElementById('navLinks').classList.toggle('active')">
+                <i class="bi bi-list"></i>
+            </button>
         </div>
     </div>
 </header>
 
-<!-- ============ HERO ============ -->
-<section class="hero">
+<!-- ============ HERO SECTION ============ -->
+<section class="hero" id="home">
+    <div class="hero-glow glow-1"></div>
+    <div class="hero-glow glow-2"></div>
+    <div class="hero-grid"></div>
+    
     <div class="hero-inner">
-        <span class="hero-tag">Wachemo University Portal</span>
-        <h1>Student Internship<br>Payment Management <span class="accent">System</span></h1>
+        <h1 class="hero-title">
+            <span class="line-1">Wachemo University Portal</span>
+            <span class="line-2">Student Internship</span>
+            <span class="line-3"><span class="accent">Payment</span> Management System</span>
+        </h1>
+        
         <p>
             A secure digital platform that automates the entire internship payment workflow —
             from student submission through six-stage approval to TeleBirr payment.
         </p>
+        
         <div class="hero-status">
             <span class="dot"></span>
             <span>System online · Last activity: <strong><?php echo htmlspecialchars($last_activity_str); ?></strong></span>
         </div>
+        
         <div class="hero-actions">
-            <a href="register.php" class="btn-hero btn-hero-primary">
-                <i class="bi bi-person-plus-fill"></i> Register as Student
-            </a>
-            <a href="login.php" class="btn-hero btn-hero-outline">
-                <i class="bi bi-box-arrow-in-right"></i> Sign In
-            </a>
+            <?php if (!$is_logged_in): ?>
+                <a href="login.php" class="btn-hero btn-hero-primary">
+                    <i class="bi bi-box-arrow-in-right"></i> Sign In to Portal
+                </a>
+            <?php else: ?>
+                <a href="dashboard.php" class="btn-hero btn-hero-primary">
+                    <i class="bi bi-speedometer2"></i> Go to Dashboard
+                </a>
+            <?php endif; ?>
         </div>
     </div>
 </section>
@@ -1094,8 +297,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
 <!-- ============ LIVE STATS ============ -->
 <div class="stats-bar">
     <div class="stat-box">
-        <div class="num"><?php echo number_format($total_students); ?></div>
-        <div class="lbl">Active Students</div>
+        <div class="num"><?php echo number_format($total_orgs); ?></div>
+        <div class="lbl">Partner Organizations</div>
     </div>
     <div class="stat-box">
         <div class="num"><?php echo number_format($total_submissions); ?></div>
@@ -1111,62 +314,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
     </div>
 </div>
 
-<!-- ============ TRACK STATUS ============ -->
-<section class="track-section" id="track">
-    <div class="track-card">
-        <h3><i class="bi bi-search" style="color:var(--wcu-gold);"></i> Track Your Payment</h3>
-        <p class="sub">Enter your Student ID to check where your payment request is right now.</p>
-
-        <form method="POST" action="index.php#track" class="track-form" id="trackForm">
-            <?php echo csrf_field(); ?>
-            <input type="text" name="lookup_institution_id" placeholder="e.g. WCU1501410"
-                   value="<?php echo htmlspecialchars($lookup_id); ?>"
-                   autocomplete="off" required>
-            <button type="submit"><i class="bi bi-search"></i> Check Status</button>
-            <?php if ($lookup_result || $lookup_error): ?>
-                <a href="index.php?clear=1#track" class="track-clear">
-                    <i class="bi bi-x-circle"></i> Clear
-                </a>
-            <?php endif; ?>
-        </form>
-
-        <?php if ($lookup_error !== ''): ?>
-            <div class="lookup-error">
-                <i class="bi bi-exclamation-triangle-fill"></i> <?php echo htmlspecialchars($lookup_error); ?>
-            </div>
-        <?php endif; ?>
-
-        <?php if ($lookup_result): ?>
-            <div class="lookup-success">
-                <div class="name"><i class="bi bi-person-circle"></i> <?php echo htmlspecialchars($lookup_result['name']); ?></div>
-                <div class="meta-line">ID: <?php echo htmlspecialchars($lookup_id); ?></div>
-
-                <div class="lookup-status-pill" style="background: <?php echo $lookup_result['status_color']; ?>;">
-                    <i class="bi bi-circle-fill" style="font-size:8px;"></i>
-                    <?php echo htmlspecialchars($lookup_result['status_label']); ?>
-                </div>
-
-                <div class="lookup-checklist">
-                    <div class="item <?php echo $lookup_result['has_return'] ? 'ok' : 'pending'; ?>">
-                        <i class="bi <?php echo $lookup_result['has_return'] ? 'bi-check-circle-fill' : 'bi-hourglass-split'; ?>"></i>
-                        Return form <?php echo $lookup_result['has_return'] ? 'submitted' : 'not submitted'; ?>
-                    </div>
-                    <div class="item <?php echo $lookup_result['has_letter'] ? 'ok' : 'pending'; ?>">
-                        <i class="bi <?php echo $lookup_result['has_letter'] ? 'bi-check-circle-fill' : 'bi-hourglass-split'; ?>"></i>
-                        Letter <?php echo $lookup_result['has_letter'] ? 'uploaded' : 'not uploaded'; ?>
-                    </div>
-                </div>
-
-                <div class="lookup-hint">
-                    <a href="login.php"><i class="bi bi-box-arrow-in-right"></i> Log in</a> to see full details and history.
-                </div>
-            </div>
-        <?php endif; ?>
-    </div>
-</section>
-
 <!-- ============ WORKFLOW STRIP ============ -->
-<section class="workflow-strip">
+<section class="workflow-strip" id="workflow">
     <div class="workflow-inner">
         <h2 class="section-title">The Approval Workflow</h2>
         <p class="section-sub">
@@ -1217,41 +366,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
     </div>
 </section>
 
-<!-- ============ WHAT IS SIPMS ============ -->
-<section class="section">
-    <div class="section-inner">
-        <h2 class="section-title">What is SIPMS?</h2>
-        <p class="section-sub">
-            A purpose-built platform for Wachemo University that replaces the slow paper-based
-            internship payment process with a transparent, auditable digital workflow.
-        </p>
-
-        <div class="about-card">
-            <div>
-                <h3>Built for Wachemo University</h3>
-                <p>
-                    The previous process required a paper file to physically travel through six offices —
-                    taking 15 to 25 days, with frequent document loss and no way for students to track progress.
-                </p>
-                <ul>
-                    <li><i class="bi bi-check-circle-fill"></i> Reduces processing time from weeks to days</li>
-                    <li><i class="bi bi-check-circle-fill"></i> Real-time status tracking for every student</li>
-                    <li><i class="bi bi-check-circle-fill"></i> Full audit trail of every approval action</li>
-                    <li><i class="bi bi-check-circle-fill"></i> Simulated TeleBirr mobile payment gateway</li>
-                </ul>
-            </div>
-            <div class="about-visual">
-                <div class="big-icon"><i class="bi bi-mortarboard-fill"></i></div>
-                <p>Department of Computer Science<br>College of Engineering and Technology</p>
-            </div>
-        </div>
-    </div>
-</section>
-
 <!-- ============ KEY FEATURES ============ -->
-<section class="section features">
+<section class="section features" id="features">
     <div class="section-inner">
-        <h2 class="section-title">Key Features</h2>
+        <h2 class="section-title">What We Built</h2>
         <p class="section-sub">
             Everything needed to manage internship payments end-to-end, securely and transparently.
         </p>
@@ -1292,7 +410,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
 </section>
 
 <!-- ============ HOW IT WORKS ============ -->
-<section class="section how">
+<section class="section how" id="how">
     <div class="section-inner">
         <h2 class="section-title">How It Works</h2>
         <p class="section-sub">
@@ -1320,7 +438,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
 </section>
 
 <!-- ============ FAQ ============ -->
-<section class="section faq">
+<section class="section faq" id="faq">
     <div class="section-inner">
         <h2 class="section-title">Frequently Asked Questions</h2>
         <p class="section-sub">
@@ -1356,11 +474,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
                 <input type="checkbox" id="faq3">
                 <label for="faq3">
                     <i class="bi bi-question-circle-fill" style="color:var(--wcu-gold);"></i>
-                    How long does the payment process take?
+                    How do I get my login credentials?
                     <i class="bi bi-chevron-down chev"></i>
                 </label>
                 <div class="answer">
-                    Once you upload your completion letter and the CS Department creates a payment batch, the request moves through six offices. Each office reviews and forwards within a few working days — much faster than the previous 15–25 day paper process.
+                    Student accounts are created by the Registrar or CS Department. You cannot register yourself. Please contact your department to receive your username and password.
                 </div>
             </div>
 
@@ -1372,41 +490,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
                     <i class="bi bi-chevron-down chev"></i>
                 </label>
                 <div class="answer">
-                    To the bank account you provide on your Internship Return Form (e.g., Commercial Bank of Ethiopia). You can view it on the Track Payment page after logging in. If you need to change it, contact the System Administrator.
-                </div>
-            </div>
-
-            <div class="faq-item">
-                <input type="checkbox" id="faq5">
-                <label for="faq5">
-                    <i class="bi bi-question-circle-fill" style="color:var(--wcu-gold);"></i>
-                    My account is pending — what now?
-                    <i class="bi bi-chevron-down chev"></i>
-                </label>
-                <div class="answer">
-                    After registering, your account needs approval by the System Administrator. This usually takes 1–2 working days. You'll receive a notification once approved and can then log in.
+                    To the bank account you provide on your Internship Return Form (e.g., Commercial Bank of Ethiopia) or your TeleBirr phone number.
                 </div>
             </div>
         </div>
-    </div>
-</section>
-
-<!-- ============ FOR STAFF ============ -->
-<section class="section" style="background: #F7F8FA;">
-    <div class="staff-banner">
-        <div class="sico"><i class="bi bi-people-fill"></i></div>
-        <div class="scontent">
-            <h4>Are you a university staff member?</h4>
-            <p>Staff accounts (CS Department, College, VP Offices, Industrial Linkage, Finance, Admin) are created by the System Administrator — not through public registration.</p>
-        </div>
-        <a href="login.php" class="sbtn">
-            <i class="bi bi-box-arrow-in-right"></i> Staff Login
-        </a>
     </div>
 </section>
 
 <!-- ============ CONTACT ============ -->
-<section class="contact">
+<section class="contact" id="contact">
     <div class="contact-inner">
         <div>
             <h4>Need help or more information?</h4>
@@ -1445,11 +537,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
 
         <div class="footer-col">
             <h5><i class="bi bi-link-45deg"></i> Quick Links</h5>
-            <a href="index.php"><i class="bi bi-chevron-right"></i> Home</a>
-            <a href="register.php"><i class="bi bi-chevron-right"></i> Register</a>
+            <a href="#home"><i class="bi bi-chevron-right"></i> Home</a>
             <a href="login.php"><i class="bi bi-chevron-right"></i> Login</a>
-            <a href="index.php#track"><i class="bi bi-chevron-right"></i> Track Payment</a>
-            <a href="terms.php"><i class="bi bi-chevron-right"></i> Terms of Service</a>
+            <a href="#workflow"><i class="bi bi-chevron-right"></i> Workflow</a>
+            <a href="#contact"><i class="bi bi-chevron-right"></i> Contact</a>
         </div>
 
         <div class="footer-col">
@@ -1461,10 +552,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
             <div class="footer-contact-item">
                 <i class="bi bi-envelope-at-fill"></i>
                 <a href="mailto:wachemosu@gmail.com">wachemosu@gmail.com</a>
-            </div>
-            <div class="footer-contact-item">
-                <i class="bi bi-envelope-at-fill"></i>
-                <a href="mailto:wcusu@wcu.edu.et">wcusu@wcu.edu.et</a>
             </div>
             <div class="footer-contact-item">
                 <i class="bi bi-geo-alt-fill"></i>
@@ -1482,21 +569,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
                 <i class="bi bi-youtube"></i>
                 <a href="https://youtube.com/@wachemosu2026" target="_blank" rel="noopener noreferrer">YouTube Channel</a>
             </div>
-
-            <div class="footer-socials">
-                <a href="https://t.me/WCUSU" target="_blank" rel="noopener noreferrer" class="footer-social" aria-label="Telegram">
-                    <i class="bi bi-telegram"></i>
-                </a>
-                <a href="https://youtube.com/@wachemosu2026" target="_blank" rel="noopener noreferrer" class="footer-social" aria-label="YouTube">
-                    <i class="bi bi-youtube"></i>
-                </a>
-                <a href="mailto:wachemosu@gmail.com" class="footer-social" aria-label="Email">
-                    <i class="bi bi-envelope-fill"></i>
-                </a>
-                <a href="tel:+251465551910" class="footer-social" aria-label="Phone">
-                    <i class="bi bi-telephone-fill"></i>
-                </a>
-            </div>
         </div>
 
     </div>
@@ -1509,15 +581,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['lookup_institution_id
     </div>
 </footer>
 
-<script>
-// Smooth scroll to #track if URL has hash
-if (window.location.hash === '#track') {
-    setTimeout(() => {
-        const el = document.querySelector('.track-section');
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 200);
-}
-</script>
 <?php echo help_widget($pdo); ?>
 </body>
 </html>

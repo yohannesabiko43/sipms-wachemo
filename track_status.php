@@ -60,61 +60,137 @@ if ($my_request && $my_request['batch_id']) {
     $history = $stmt->fetchAll();
 }
 
-// ============ FETCH + AUTO-MARK-READ NOTIFICATIONS ============
+// Build a keyed history map for easy lookup
+$history_map = [];
+foreach ($history as $h) {
+    $history_map[$h['status']] = $h;
+}
+
+// Fetch notifications
 $notifications = fetch_notifications($pdo, $user_id, 20);
 
-$status_map = [
-    'submitted'           => ['Submitted',            '#6B7280', 'Your return form has been submitted. Waiting for the CS Department to process it.'],
-    'pending_department'  => ['Pending Department',   '#2563EB', 'The CS Department is preparing your payment batch.'],
-    'pending_college'     => ['Pending College',      '#D4A017', 'The College Office is reviewing your request.'],
-    'pending_academic_vp' => ['Pending Academic VP',  '#2563EB', 'The Academic VP Office is endorsing your request.'],
-    'pending_admin_vp'    => ['Pending Admin VP',     '#2563EB', 'The Administrative VP Office is authorizing your request.'],
-    'pending_industrial'  => ['Pending Industrial',   '#EA580C', 'Industrial Linkage is verifying your internship organization.'],
-    'pending_finance'     => ['Pending Finance',      '#7C3AED', 'Finance is processing your payment.'],
-    'paid'                => ['Paid',                 '#198754', 'Your payment has been processed. Check TeleBirr reference below.'],
-    'rejected'            => ['Rejected',             '#dc3545', 'Your request was rejected. See reason below.'],
+// Determine current overall status
+$current_status = $my_request['status'] ?? ($my_return ? 'submitted' : 'not_submitted');
+$is_rejected = ($current_status === 'rejected');
+
+// Define the steps for the visual timeline
+$timeline = [
+    [
+        'key' => 'submitted',
+        'title' => 'Return Form Submitted',
+        'icon' => 'bi-file-earmark-text',
+        'desc' => 'Your internship details are saved in the system.',
+        'time' => $my_return['submitted_at'] ?? null,
+        'actor' => null,
+        'note' => null
+    ],
+    [
+        'key' => 'letter',
+        'title' => 'Completion Letter Uploaded',
+        'icon' => 'bi-cloud-arrow-up',
+        'desc' => 'Your official letter is uploaded for review.',
+        'time' => $my_letter['uploaded_at'] ?? null,
+        'actor' => null,
+        'note' => null
+    ],
+    [
+        'key' => 'pending_college',
+        'title' => 'CS Department Review',
+        'icon' => 'bi-people',
+        'desc' => 'The CS Department reviews your documents and prepares your payment batch.',
+        'time' => $history_map['pending_college']['created_at'] ?? null,
+        'actor' => $history_map['pending_college']['changed_by_name'] ?? null,
+        'note' => null
+    ],
+    [
+        'key' => 'pending_academic_vp',
+        'title' => 'College Office Review',
+        'icon' => 'bi-building',
+        'desc' => 'The College Office reviews and approves the batch.',
+        'time' => $history_map['pending_academic_vp']['created_at'] ?? null,
+        'actor' => $history_map['pending_academic_vp']['changed_by_name'] ?? null,
+        'note' => null
+    ],
+    [
+        'key' => 'pending_admin_vp',
+        'title' => 'Academic VP Endorsement',
+        'icon' => 'bi-mortarboard',
+        'desc' => 'The Academic VP Office endorses the batch.',
+        'time' => $history_map['pending_admin_vp']['created_at'] ?? null,
+        'actor' => $history_map['pending_admin_vp']['changed_by_name'] ?? null,
+        'note' => null
+    ],
+    [
+        'key' => 'pending_industrial',
+        'title' => 'Administrative VP Authorization',
+        'icon' => 'bi-briefcase',
+        'desc' => 'The Administrative VP authorizes the payment.',
+        'time' => $history_map['pending_industrial']['created_at'] ?? null,
+        'actor' => $history_map['pending_industrial']['changed_by_name'] ?? null,
+        'note' => null
+    ],
+    [
+        'key' => 'pending_finance',
+        'title' => 'Industrial Linkage Verification',
+        'icon' => 'bi-diagram-3',
+        'desc' => 'Industrial Linkage verifies your internship organization.',
+        'time' => $history_map['pending_finance']['created_at'] ?? null,
+        'actor' => $history_map['pending_finance']['changed_by_name'] ?? null,
+        'note' => null
+    ],
+    [
+        'key' => 'paid',
+        'title' => 'Finance Payment',
+        'icon' => 'bi-cash-coin',
+        'desc' => 'Your payment is processed via TeleBirr.',
+        'time' => $my_txn['processed_at'] ?? null,
+        'actor' => $history_map['paid']['changed_by_name'] ?? null,
+        'note' => null,
+        'txn'  => $my_txn
+    ]
 ];
 
-$current_key = 'submitted';
-if ($my_request && isset($status_map[$my_request['status']])) {
-    $current_key = $my_request['status'];
-} elseif ($my_return) {
-    $current_key = 'submitted';
+// =========================================================
+// FIXED LOGIC: Accurately Determine the Current Step Index
+// =========================================================
+$rejected_step_index = -1;
+
+if ($is_rejected) {
+    // Find where the rejection happened
+    foreach ($timeline as $index => $step) {
+        if ($step['time']) {
+            $rejected_step_index = $index + 1; // The rejection happens at the NEXT step
+        }
+    }
+    if ($rejected_step_index === -1) $rejected_step_index = 0;
+    if ($rejected_step_index > count($timeline) - 1) $rejected_step_index = count($timeline) - 1;
+} else {
+    // Calculate current step normally
+    $current_step_index = 0; // Default: waiting for return form
+
+    if ($my_return) {
+        $current_step_index = 1; // Return form done, waiting for letter
+        if ($my_letter) {
+            $current_step_index = 2; // Letter done, waiting for CS to create batch
+        }
+    }
+
+    if ($my_request) {
+        // If the student is in a batch, map the status to the timeline index correctly
+        $status_map_to_index = [
+            'pending_college'    => 3, // CS is done, waiting for College
+            'pending_academic_vp'=> 4, // College is done, waiting for Acad VP
+            'pending_admin_vp'   => 5, // Acad VP is done, waiting for Admin VP
+            'pending_industrial' => 6, // Admin VP is done, waiting for Industrial
+            'pending_finance'    => 7, // Industrial is done, waiting for Finance
+            'paid'               => 8  // All done
+        ];
+        
+        if (isset($status_map_to_index[$current_status])) {
+            $current_step_index = $status_map_to_index[$current_status];
+        }
+    }
 }
-$current = $status_map[$current_key] ?? ['Not Submitted', '#9CA3AF', 'You have not submitted a return form yet.'];
-
-$workflow = [
-    'pending_department'  => 'Department',
-    'pending_college'     => 'College',
-    'pending_academic_vp' => 'Academic VP',
-    'pending_admin_vp'    => 'Admin VP',
-    'pending_industrial'  => 'Industrial Linkage',
-    'pending_finance'     => 'Finance',
-    'paid'                => 'Paid',
-];
-$workflow_keys = array_keys($workflow);
-$current_index = array_search($current_key, $workflow_keys, true);
-
-$history_labels = [
-    'pending_college'     => 'Batch created and forwarded to College',
-    'pending_academic_vp' => 'Approved by College Office',
-    'pending_admin_vp'    => 'Endorsed by Academic VP Office',
-    'pending_industrial'  => 'Authorized by Administrative VP Office',
-    'pending_finance'     => 'Verified by Industrial Linkage',
-    'paid'                => 'Payment completed',
-    'rejected'            => 'Rejected',
-];
-
-$role_labels_short = [
-    'student'            => 'Student',
-    'cs_dept'            => 'CS Department',
-    'college'            => 'College Office',
-    'academic_vp'        => 'Academic VP',
-    'admin_vp'           => 'Admin VP',
-    'industrial_linkage' => 'Industrial Linkage',
-    'finance'            => 'Finance',
-    'admin'              => 'Administrator',
-];
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -137,94 +213,130 @@ $role_labels_short = [
         .topbar-right a { color: #fff; text-decoration: none; border: 1px solid rgba(255,255,255,0.4); padding: 6px 14px; border-radius: 6px; }
         .topbar-right a:hover { background: rgba(255,255,255,0.1); }
 
-        .container-main { max-width: 1000px; margin: 30px auto; padding: 0 20px; }
+        .container-main { max-width: 900px; margin: 30px auto; padding: 0 20px; }
         .page-title { color: var(--wcu-navy); font-weight: 700; font-size: 22px; margin-bottom: 4px; }
         .page-sub { color: #6B7280; font-size: 14px; margin-bottom: 24px; }
 
-        .card-panel { background: #fff; border-radius: 12px; padding: 26px 28px; box-shadow: 0 8px 30px rgba(27,58,92,0.06); margin-bottom: 20px; }
-        .card-panel h5 { color: var(--wcu-navy); font-size: 15px; font-weight: 600; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--wcu-border); display: flex; align-items: center; gap: 8px; }
+        .card-panel { background: #fff; border-radius: 16px; padding: 32px 28px; box-shadow: 0 10px 40px rgba(27,58,92,0.06); margin-bottom: 24px; }
+        .card-panel h5 { color: var(--wcu-navy); font-size: 16px; font-weight: 700; margin-bottom: 24px; padding-bottom: 14px; border-bottom: 1px solid var(--wcu-border); display: flex; align-items: center; gap: 10px; }
 
-        .status-banner { background: #fff; border-radius: 12px; padding: 24px 28px; box-shadow: 0 8px 30px rgba(27,58,92,0.06); margin-bottom: 20px; border-left: 6px solid <?php echo $current[1]; ?>; }
-        .status-banner .lbl { font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #6B7280; font-weight: 600; margin-bottom: 6px; }
-        .status-banner .val { font-size: 24px; font-weight: 700; color: <?php echo $current[1]; ?>; margin-bottom: 8px; }
-        .status-banner .desc { font-size: 14px; color: #4B5563; margin: 0; }
-
-        .timeline { position: relative; padding-left: 4px; }
-        .step { display: flex; gap: 16px; align-items: flex-start; padding: 10px 0; position: relative; }
-        .step .dot { width: 32px; height: 32px; border-radius: 50%; background: #E5E7EB; color: #9CA3AF; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; flex-shrink: 0; z-index: 2; }
-        .step.done .dot { background: #198754; color: #fff; }
-        .step.current .dot { background: <?php echo $current[1]; ?>; color: #fff; box-shadow: 0 0 0 5px rgba(27,58,92,0.08); }
-        .step .label { font-size: 15px; font-weight: 600; color: #374151; }
-        .step .sub { font-size: 12px; color: #6B7280; margin-top: 2px; }
-        .step.done .label { color: #198754; }
-        .step.current .label { color: <?php echo $current[1]; ?>; }
-        .timeline::before { content: ""; position: absolute; left: 15px; top: 26px; bottom: 26px; width: 2px; background: #E5E7EB; z-index: 1; }
-
-        .history-list { position: relative; padding-left: 8px; }
-        .history-item { display: flex; gap: 16px; padding: 12px 0; position: relative; }
-        .history-item .hdot {
-            width: 40px; height: 40px; border-radius: 50%;
-            background: #EEF3F9; color: var(--wcu-navy);
-            display: flex; align-items: center; justify-content: center;
-            font-size: 16px; flex-shrink: 0; z-index: 2;
-            border: 2px solid #fff; box-shadow: 0 2px 8px rgba(27,58,92,0.1);
+        /* ================= ULTIMATE TIMELINE ================= */
+        .timeline-wrap { position: relative; padding-left: 10px; }
+        
+        .timeline-item { display: flex; gap: 20px; position: relative; padding-bottom: 30px; }
+        .timeline-item:last-child { padding-bottom: 0; }
+        
+        /* The vertical line */
+        .timeline-item::before {
+            content: "";
+            position: absolute;
+            left: 23px; top: 36px; bottom: -6px;
+            width: 2px;
+            background: #E5E7EB;
+            z-index: 1;
+            transition: background 0.3s;
         }
-        .history-item.paid .hdot { background: #D4F4E0; color: #198754; }
-        .history-item.rejected .hdot { background: #F8D7DA; color: #dc3545; }
-        .history-item .hcontent { flex: 1; min-width: 0; }
-        .history-item .hlabel { font-size: 14px; font-weight: 600; color: #12283F; }
-        .history-item .hmeta { font-size: 12px; color: #6B7280; margin-top: 2px; }
-        .history-item .hnote { font-size: 13px; color: #4B5563; margin-top: 6px; background: #F4F5F7; padding: 8px 12px; border-radius: 6px; border-left: 3px solid var(--wcu-gold); }
-        .history-list::before { content: ""; position: absolute; left: 27px; top: 30px; bottom: 30px; width: 2px; background: #E5E7EB; z-index: 1; }
+        .timeline-item:last-child::before { display: none; }
+        
+        /* State-specific lines */
+        .timeline-item.done::before { background: #10B981; }
+        .timeline-item.rejected::before { background: #EF4444; }
+        .timeline-item.skipped::before { background: repeating-linear-gradient(to bottom, #D1D5DB 0, #D1D5DB 4px, transparent 4px, transparent 8px); }
 
-        .info-row { display: flex; padding: 8px 0; border-bottom: 1px solid var(--wcu-border); font-size: 14px; }
+        /* The Icon Circle */
+        .tl-icon {
+            width: 48px; height: 48px;
+            border-radius: 50%;
+            background: #F3F4F6;
+            color: #9CA3AF;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 20px;
+            flex-shrink: 0;
+            z-index: 2;
+            border: 3px solid #fff;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.05);
+            transition: all 0.3s;
+        }
+        .timeline-item.done .tl-icon { background: #10B981; color: #fff; box-shadow: 0 4px 14px rgba(16,185,129,0.3); }
+        .timeline-item.active .tl-icon { background: #3B82F6; color: #fff; box-shadow: 0 0 0 5px rgba(59,130,246,0.2); animation: pulseActive 2s infinite; }
+        .timeline-item.rejected .tl-icon { background: #EF4444; color: #fff; box-shadow: 0 4px 14px rgba(239,68,68,0.3); }
+        
+        @keyframes pulseActive {
+            0%, 100% { box-shadow: 0 0 0 5px rgba(59,130,246,0.2); }
+            50% { box-shadow: 0 0 0 10px rgba(59,130,246,0.05); }
+        }
+
+        /* The Content Card */
+        .tl-content { flex: 1; padding-top: 4px; }
+        .tl-title { font-size: 15px; font-weight: 700; color: #374151; margin-bottom: 4px; }
+        .timeline-item.done .tl-title { color: #065F46; }
+        .timeline-item.active .tl-title { color: #1E40AF; }
+        .timeline-item.rejected .tl-title { color: #991B1B; }
+        
+        .tl-desc { font-size: 13px; color: #6B7280; line-height: 1.5; }
+        
+        .tl-meta {
+            margin-top: 8px;
+            background: #F9FAFB;
+            border: 1px solid #E5E7EB;
+            border-radius: 8px;
+            padding: 8px 12px;
+            font-size: 12px;
+            color: #4B5563;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .tl-meta i { color: #9CA3AF; }
+        
+        /* Rejection Box inside the timeline */
+        .rejection-box {
+            margin-top: 12px;
+            background: #FEF2F2;
+            border-left: 4px solid #EF4444;
+            padding: 12px 16px;
+            border-radius: 6px;
+            font-size: 13px;
+            color: #7F1D1D;
+        }
+        .rejection-box strong { color: #991B1B; display: block; margin-bottom: 4px; }
+
+        /* Skipped Step */
+        .timeline-item.skipped { opacity: 0.5; }
+        .timeline-item.skipped .tl-title { color: #9CA3AF; }
+
+        /* TeleBirr Box inside timeline */
+        .telebirr-mini {
+            margin-top: 12px;
+            background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%);
+            border-radius: 10px; padding: 14px 18px;
+            display: flex; gap: 14px; align-items: center; justify-content: space-between;
+            flex-wrap: wrap;
+        }
+        .telebirr-mini .ref { font-family: monospace; font-size: 16px; font-weight: 700; color: var(--wcu-navy); }
+        
+        .btn-pdf {
+            background: #dc3545; color: #fff; border: none; padding: 8px 16px;
+            border-radius: 8px; font-weight: 600; font-size: 12px; text-decoration: none;
+            display: inline-flex; align-items: center; gap: 6px; transition: background 0.15s;
+        }
+        .btn-pdf:hover { background: #b02a37; color: #fff; }
+
+        /* Other standard cards */
+        .info-row { display: flex; padding: 10px 0; border-bottom: 1px solid var(--wcu-border); font-size: 14px; }
         .info-row:last-child { border-bottom: none; }
         .info-row .k { flex: 0 0 180px; color: #6B7280; font-weight: 600; }
-        .info-row .v { color: #374151; word-break: break-word; }
-
-        .badge-soft { font-size: 12px; padding: 4px 12px; border-radius: 20px; font-weight: 600; }
-        .badge-soft.ok { background: #D4F4E0; color: #0F5132; }
-        .badge-soft.bad { background: #F8D7DA; color: #842029; }
-
-        .empty { text-align: center; padding: 24px; color: #9CA3AF; font-size: 13px; }
-
-        .telebirr-box {
-            background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%);
-            border-radius: 10px; padding: 20px;
-            display: flex; gap: 16px; align-items: center;
-        }
-        .telebirr-box .icon { width: 52px; height: 52px; border-radius: 12px; background: var(--wcu-navy); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 26px; flex-shrink: 0; }
-        .telebirr-box .ref { font-size: 18px; font-weight: 700; color: var(--wcu-navy); font-family: monospace; }
-
-        .bank-box {
-            background: linear-gradient(135deg, #F0FBF4 0%, #E3F6EA 100%);
-            border: 1px solid #B7E4C7;
-            border-left: 5px solid #198754;
-            border-radius: 10px;
-            padding: 16px 20px;
-            display: flex;
-            gap: 16px;
-            align-items: center;
-        }
-        .bank-box.missing {
-            background: linear-gradient(135deg, #FFF8E1 0%, #FFFCF0 100%);
-            border-color: #FFE69C;
-            border-left-color: #D4A017;
-        }
-        .bank-box .bicon {
-            width: 52px; height: 52px; border-radius: 12px;
-            background: #fff; color: #198754;
-            display: flex; align-items: center; justify-content: center;
-            font-size: 26px; flex-shrink: 0;
-            box-shadow: 0 2px 8px rgba(25,135,84,0.15);
-        }
+        .info-row .v { color: #374151; word-break: break-word; font-weight: 600; }
+        
+        .bank-box { background: linear-gradient(135deg, #F0FBF4 0%, #E3F6EA 100%); border: 1px solid #B7E4C7; border-left: 5px solid #198754; border-radius: 10px; padding: 16px 20px; display: flex; gap: 16px; align-items: center; }
+        .bank-box.missing { background: linear-gradient(135deg, #FFF8E1 0%, #FFFCF0 100%); border-color: #FFE69C; border-left-color: #D4A017; }
+        .bank-box .bicon { width: 52px; height: 52px; border-radius: 12px; background: #fff; color: #198754; display: flex; align-items: center; justify-content: center; font-size: 26px; flex-shrink: 0; box-shadow: 0 2px 8px rgba(25,135,84,0.15); }
         .bank-box.missing .bicon { color: #D4A017; box-shadow: 0 2px 8px rgba(212,160,23,0.15); }
         .bank-box .binfo .blabel { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #6B7280; font-weight: 700; }
         .bank-box .binfo .bname { font-size: 15px; font-weight: 700; color: #0F5132; margin-top: 2px; }
         .bank-box.missing .binfo .bname { color: #7A5A00; }
         .bank-box .binfo .bnum { font-family: monospace; font-size: 16px; font-weight: 700; color: #0F5132; letter-spacing: 1px; margin-top: 4px; }
-        .bank-box.missing .binfo .bnum { color: #7A5A00; }
-        .bank-box .binfo .bhint { font-size: 12px; color: #6B7280; margin-top: 4px; }
 
         @media (max-width: 700px) {
             .info-row { flex-direction: column; }
@@ -232,6 +344,9 @@ $role_labels_short = [
             .topbar-title { font-size: 13px; }
             .topbar-sub { display: none; }
             .card-panel { padding: 20px; }
+            .timeline-item { gap: 14px; }
+            .tl-icon { width: 40px; height: 40px; font-size: 16px; }
+            .timeline-item::before { left: 19px; top: 30px; }
         }
     </style>
 </head>
@@ -258,107 +373,99 @@ $role_labels_short = [
 
     <?php echo flash_render(); ?>
 
-    <div class="status-banner">
-        <div class="lbl">Current Status</div>
-        <div class="val"><?php echo htmlspecialchars($current[0]); ?></div>
-        <p class="desc"><?php echo htmlspecialchars($current[2]); ?></p>
-    </div>
-
-    <?php if ($my_return): ?>
+    <!-- ================= THE ULTIMATE TIMELINE ================= -->
     <div class="card-panel">
-        <h5><i class="bi bi-diagram-3"></i> Approval Workflow</h5>
-        <div class="timeline">
-            <?php foreach ($workflow as $key => $label): ?>
+        <h5><i class="bi bi-signpost-split-fill"></i> Your Payment Journey</h5>
+        
+        <div class="timeline-wrap">
+            <?php foreach ($timeline as $index => $step): ?>
                 <?php
-                    $step_class = '';
-                    if ($current_index !== false) {
-                        $i = array_search($key, $workflow_keys, true);
-                        if ($i < $current_index)       $step_class = 'done';
-                        elseif ($i === $current_index) $step_class = 'current';
+                    // Determine step class
+                    $step_class = 'pending';
+                    
+                    if ($is_rejected) {
+                        if ($index < $rejected_step_index) {
+                            $step_class = 'done';
+                        } elseif ($index === $rejected_step_index) {
+                            $step_class = 'rejected';
+                        } else {
+                            $step_class = 'skipped';
+                        }
+                    } else {
+                        if ($current_status === 'paid') {
+                            $step_class = 'done';
+                        } elseif ($index < $current_step_index) {
+                            $step_class = 'done';
+                        } elseif ($index === $current_step_index) {
+                            $step_class = 'active';
+                        }
+                    }
+
+                    // Dynamic Text Logic for the CS Step (if waiting)
+                    $step_title = $step['title'];
+                    $step_desc = $step['desc'];
+                    if ($step['key'] === 'pending_college' && !$my_request && !$is_rejected) {
+                        $step_title = 'Waiting for CS Department';
+                        $step_desc = 'Your documents are complete. Waiting for the CS Department to review and create a payment batch.';
                     }
                 ?>
-                <div class="step <?php echo $step_class; ?>">
-                    <div class="dot"><?php if ($step_class === 'done'): ?><i class="bi bi-check-lg"></i><?php else: ?><?php echo array_search($key, $workflow_keys, true) + 1; ?><?php endif; ?></div>
-                    <div>
-                        <div class="label"><?php echo htmlspecialchars($label); ?></div>
-                        <div class="sub">
-                            <?php
-                                if ($step_class === 'done')          echo 'Completed';
-                                elseif ($step_class === 'current')   echo 'In progress';
-                                else                                 echo 'Waiting';
-                            ?>
-                        </div>
-                    </div>
-                </div>
-            <?php endforeach; ?>
-        </div>
-    </div>
-    <?php endif; ?>
-
-    <?php if (!empty($history)): ?>
-    <div class="card-panel">
-        <h5><i class="bi bi-clock-history"></i> Full History</h5>
-        <div class="history-list">
-            <?php foreach ($history as $h): ?>
-                <?php
-                    $hlabel = $history_labels[$h['status']] ?? ucfirst(str_replace('_', ' ', $h['status']));
-                    $hclass = '';
-                    if ($h['status'] === 'paid')     $hclass = 'paid';
-                    if ($h['status'] === 'rejected') $hclass = 'rejected';
-                ?>
-                <div class="history-item <?php echo $hclass; ?>">
-                    <div class="hdot">
-                        <?php if ($h['status'] === 'paid'): ?>
+                
+                <div class="timeline-item <?php echo $step_class; ?>">
+                    <!-- Icon -->
+                    <div class="tl-icon">
+                        <?php if ($step_class === 'done'): ?>
                             <i class="bi bi-check-lg"></i>
-                        <?php elseif ($h['status'] === 'rejected'): ?>
+                        <?php elseif ($step_class === 'rejected'): ?>
                             <i class="bi bi-x-lg"></i>
+                        <?php elseif ($step_class === 'skipped'): ?>
+                            <i class="bi bi-dash"></i>
                         <?php else: ?>
-                            <i class="bi bi-check2"></i>
+                            <i class="bi <?php echo $step['icon']; ?>"></i>
                         <?php endif; ?>
                     </div>
-                    <div class="hcontent">
-                        <div class="hlabel"><?php echo htmlspecialchars($hlabel); ?></div>
-                        <div class="hmeta">
-                            <?php echo htmlspecialchars($h['created_at']); ?>
-                            <?php if ($h['changed_by_name']): ?>
-                                &middot; by <?php echo htmlspecialchars($h['changed_by_name']); ?>
-                                (<?php echo htmlspecialchars($role_labels_short[$h['changed_by_role']] ?? $h['changed_by_role']); ?>)
-                            <?php endif; ?>
-                        </div>
-                        <?php if (!empty($h['note'])): ?>
-                            <div class="hnote"><?php echo htmlspecialchars($h['note']); ?></div>
+
+                    <!-- Content -->
+                    <div class="tl-content">
+                        <div class="tl-title"><?php echo htmlspecialchars($step_title); ?></div>
+                        <div class="tl-desc"><?php echo htmlspecialchars($step_desc); ?></div>
+
+                        <!-- Meta Data (Time / Actor) -->
+                        <?php if ($step['time'] || $step['actor']): ?>
+                            <div class="tl-meta">
+                                <?php if ($step['time']): ?>
+                                    <span><i class="bi bi-clock"></i> <?php echo date('M j, Y · g:i A', strtotime($step['time'])); ?></span>
+                                <?php endif; ?>
+                                <?php if ($step['actor']): ?>
+                                    <span><i class="bi bi-person-badge"></i> <?php echo htmlspecialchars($step['actor']); ?></span>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+
+                        <!-- Rejection Box -->
+                        <?php if ($step_class === 'rejected'): ?>
+                            <div class="rejection-box">
+                                <strong><i class="bi bi-exclamation-octagon-fill"></i> Rejected Here</strong>
+                                <?php echo htmlspecialchars($history_map['rejected']['note'] ?? $my_request['rejection_reason'] ?? 'Please contact the office for more details.'); ?>
+                            </div>
+                        <?php endif; ?>
+
+                        <!-- TeleBirr Download Box -->
+                        <?php if ($step_class === 'done' && $step['key'] === 'paid' && $my_txn): ?>
+                            <div class="telebirr-mini">
+                                <div>
+                                    <div style="font-size:11px; color:#6B7280; text-transform:uppercase; font-weight:700;">TeleBirr Reference</div>
+                                    <div class="ref"><?php echo htmlspecialchars($my_txn['reference']); ?></div>
+                                </div>
+                                <a href="download_receipt.php?ref=<?php echo urlencode($my_txn['reference']); ?>" class="btn-pdf">
+                                    <i class="bi bi-file-earmark-pdf"></i> Download PDF
+                                </a>
+                            </div>
                         <?php endif; ?>
                     </div>
                 </div>
             <?php endforeach; ?>
         </div>
     </div>
-    <?php endif; ?>
-
-    <?php if ($my_txn): ?>
-    <div class="card-panel">
-        <h5><i class="bi bi-phone"></i> TeleBirr Payment Reference</h5>
-        <div class="telebirr-box">
-            <div class="icon"><i class="bi bi-phone"></i></div>
-            <div>
-                <div style="font-size:12px;color:#6B7280;text-transform:uppercase;letter-spacing:0.5px;font-weight:600;">Reference Number</div>
-                <div class="ref"><?php echo htmlspecialchars($my_txn['reference']); ?></div>
-                <div style="font-size:12px;color:#6B7280;margin-top:4px;">
-                    Amount: <?php echo htmlspecialchars(number_format((float)$my_txn['amount'], 2)); ?> ETB
-                    &middot; Status: <strong><?php echo htmlspecialchars($my_txn['status']); ?></strong>
-                    &middot; <?php echo htmlspecialchars($my_txn['processed_at']); ?>
-                </div>
-            </div>
-        </div>
-    </div>
-    <?php endif; ?>
-
-    <?php if ($my_request && $my_request['rejection_reason']): ?>
-    <div class="card-panel" style="border-left:5px solid #dc3545;">
-        <h5 style="color:#dc3545;"><i class="bi bi-x-circle"></i> Rejection Reason</h5>
-        <p style="margin:0;font-size:14px;color:#374151;"><?php echo htmlspecialchars($my_request['rejection_reason']); ?></p>
-    </div>
-    <?php endif; ?>
 
     <!-- ============ PAYMENT ACCOUNT ============ -->
     <div class="card-panel">
@@ -371,7 +478,7 @@ $role_labels_short = [
                     <div class="blabel">Account on file</div>
                     <div class="bname"><?php echo htmlspecialchars($bank_name); ?></div>
                     <div class="bnum"><?php echo htmlspecialchars($bank_account); ?></div>
-                    <div class="bhint">Your payment will be sent to this account. Need to change it? Contact the System Administrator.</div>
+                    <div style="font-size:12px;color:#6B7280;margin-top:4px;">Need to change it? Contact the System Administrator.</div>
                 </div>
             </div>
         <?php else: ?>
@@ -380,40 +487,37 @@ $role_labels_short = [
                 <div class="binfo">
                     <div class="blabel">No account on file</div>
                     <div class="bname">You haven't added your bank account yet.</div>
-                    <div class="bhint">
-                        Go to <a href="submit_return.php" style="color:var(--wcu-navy);font-weight:700;">Submit Return Form</a>
-                        to add your bank account. Finance cannot pay you without it.
+                    <div style="font-size:12px;color:#6B7280;margin-top:4px;">
+                        Go to <a href="submit_return.php" style="color:var(--wcu-navy);font-weight:700;">Submit Return Form</a> to add your bank account.
                     </div>
                 </div>
             </div>
         <?php endif; ?>
     </div>
 
+    <!-- ============ SUBMISSION DETAILS ============ -->
+    <?php if ($my_return): ?>
     <div class="card-panel">
-        <h5><i class="bi bi-file-earmark-text"></i> Your Submission</h5>
-
-        <?php if (!$my_return): ?>
-            <div class="empty">You have not submitted a return form yet. Go to <a href="submit_return.php">Submit Return Form</a>.</div>
-        <?php else: ?>
-            <div class="info-row"><div class="k">Organization</div><div class="v"><?php echo htmlspecialchars($my_return['org_name']); ?></div></div>
-            <div class="info-row"><div class="k">Address</div><div class="v"><?php echo htmlspecialchars($my_return['org_address'] ?: '—'); ?></div></div>
-            <div class="info-row"><div class="k">Supervisor</div><div class="v"><?php echo htmlspecialchars($my_return['supervisor_name']); ?></div></div>
-            <div class="info-row"><div class="k">Duration</div><div class="v"><?php echo htmlspecialchars($my_return['start_date']); ?> → <?php echo htmlspecialchars($my_return['end_date']); ?></div></div>
-            <div class="info-row"><div class="k">Submitted At</div><div class="v"><?php echo htmlspecialchars($my_return['submitted_at']); ?></div></div>
-            <div class="info-row">
-                <div class="k">Completion Letter</div>
-                <div class="v">
-                    <?php if ($my_letter): ?>
-                        <span class="badge-soft ok"><i class="bi bi-check-circle"></i> Uploaded — <?php echo htmlspecialchars(basename($my_letter['file_path'])); ?></span>
-                    <?php else: ?>
-                        <span class="badge-soft bad">Not uploaded</span>
-                        &nbsp;<a href="upload_letter.php" style="color:var(--wcu-navy);font-weight:600;text-decoration:none;">Upload now</a>
-                    <?php endif; ?>
-                </div>
+        <h5><i class="bi bi-file-earmark-text"></i> Your Submission Details</h5>
+        <div class="info-row"><div class="k">Organization</div><div class="v"><?php echo htmlspecialchars($my_return['org_name']); ?></div></div>
+        <div class="info-row"><div class="k">Address</div><div class="v"><?php echo htmlspecialchars($my_return['org_address'] ?: '—'); ?></div></div>
+        <div class="info-row"><div class="k">Supervisor</div><div class="v"><?php echo htmlspecialchars($my_return['supervisor_name']); ?></div></div>
+        <div class="info-row"><div class="k">Duration</div><div class="v"><?php echo htmlspecialchars($my_return['start_date'] ?? '—'); ?> → <?php echo htmlspecialchars($my_return['end_date'] ?? '—'); ?></div></div>
+        <div class="info-row">
+            <div class="k">Completion Letter</div>
+            <div class="v">
+                <?php if ($my_letter): ?>
+                    <span style="color:#198754;"><i class="bi bi-check-circle-fill"></i> Uploaded</span>
+                <?php else: ?>
+                    <span style="color:#dc3545;"><i class="bi bi-x-circle-fill"></i> Not uploaded</span>
+                    &nbsp;<a href="upload_letter.php" style="color:var(--wcu-navy);font-weight:600;">Upload now</a>
+                <?php endif; ?>
             </div>
-        <?php endif; ?>
+        </div>
     </div>
+    <?php endif; ?>
 
+    <!-- ============ NOTIFICATIONS ============ -->
     <div class="card-panel">
         <h5>
             <i class="bi bi-bell-fill"></i> Notifications

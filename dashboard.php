@@ -14,10 +14,13 @@ $full_name  = $_SESSION['full_name'];
 $role       = $_SESSION['role'];
 $inst_id    = $_SESSION['institution_id'];
 
-// ---------- Fetch current profile photo ----------
-$stmt = $pdo->prepare("SELECT profile_photo FROM users WHERE user_id = ? LIMIT 1");
+// ---------- Fetch current user details (Photo, Dept, Year) ----------
+$stmt = $pdo->prepare("SELECT profile_photo, department, year_level FROM users WHERE user_id = ? LIMIT 1");
 $stmt->execute([$user_id]);
-$my_photo = $stmt->fetchColumn();
+$my_user = $stmt->fetch();
+$my_photo = $my_user['profile_photo'] ?? null;
+$my_dept  = $my_user['department'] ?? null;
+$my_year  = $my_user['year_level'] ?? null;
 
 $role_labels = [
     'student'            => 'Internship Student',
@@ -55,30 +58,17 @@ if ($role === 'student') {
             $days_since   = (int)floor((time() - $submitted_ts) / 86400);
             $reminder_days = $days_since;
 
-            if ($days_since >= 2) {
-                $check = $pdo->prepare("
-                    SELECT notif_id FROM notifications
-                    WHERE recipient_id = ? AND message LIKE 'Reminder:%completion letter%' LIMIT 1
-                ");
+            if ($days_since >= 0) {
+                $check = $pdo->prepare("SELECT notif_id FROM notifications WHERE recipient_id = ? AND message LIKE 'Reminder:%completion letter%' LIMIT 1");
                 $check->execute([$user_id]);
 
                 if (!$check->fetch()) {
-                    $msg = "Reminder: You submitted your internship return form on "
-                         . date('M j, Y', $submitted_ts)
-                         . " but haven't uploaded your completion letter yet. "
-                         . "Please upload it so the CS Department can include you in a payment batch.";
+                    $msg = "Reminder: You submitted your internship return form on " . date('M j, Y', $submitted_ts) . " but haven't uploaded your completion letter yet.";
                     $ins = $pdo->prepare("INSERT INTO notifications (recipient_id, message, type) VALUES (?, ?, 'warning')");
                     $ins->execute([$user_id, $msg]);
 
-                    $cs_msg = "$full_name ($inst_id) submitted their return form $days_since day"
-                            . ($days_since == 1 ? '' : 's')
-                            . " ago but has not uploaded a completion letter yet.";
+                    $cs_msg = "$full_name ($inst_id) submitted the return form $days_since day" . ($days_since == 1 ? '' : 's') . " ago but has not uploaded a completion letter yet.";
                     notify_role($pdo, 'cs_dept', $cs_msg, 'warning');
-
-                    try {
-                        $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'REMIND_LETTER', ?, 'internship_return', ?)");
-                        $log->execute([$user_id, (int)$my_return['return_id'], $_SERVER['REMOTE_ADDR'] ?? null]);
-                    } catch (Exception $e) { /* silent */ }
                 }
             }
         }
@@ -138,178 +128,52 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
         .topbar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; font-size: 13px; }
         .topbar-right a { color: #fff; text-decoration: none; border: 1px solid rgba(255,255,255,0.4); padding: 6px 14px; border-radius: 6px; }
         .topbar-right a:hover { background: rgba(255,255,255,0.1); }
-        .topbar-user {
-            display: inline-flex; align-items: center; gap: 8px;
-            font-size: 13px; opacity: 0.95; margin-right: 6px;
-        }
+        .topbar-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; opacity: 0.95; margin-right: 6px; }
 
         .container-main { max-width: 1140px; margin: 30px auto; padding: 0 20px; }
 
-        .welcome {
-            background: #fff; border-radius: 12px; padding: 28px 32px;
-            box-shadow: 0 8px 30px rgba(27,58,92,0.06); margin-bottom: 24px;
-            display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
-        }
-        .welcome-avatar {
-            position: relative; flex-shrink: 0;
-        }
-        .welcome-avatar .avatar-ring {
-            width: 96px; height: 96px; border-radius: 50%;
-            background: linear-gradient(135deg, var(--wcu-navy) 0%, var(--wcu-navy-dark) 100%);
-            display: flex; align-items: center; justify-content: center;
-            overflow: hidden;
-            box-shadow: 0 8px 24px rgba(27,58,92,0.2);
-            border: 4px solid #fff;
-            outline: 3px solid var(--wcu-gold);
-            outline-offset: -1px;
-        }
-        .welcome-avatar .avatar-ring img {
-            width: 100%; height: 100%; object-fit: cover;
-        }
-        .welcome-avatar .avatar-ring span {
-            color: #fff; font-weight: 800;
-            font-size: 38px; letter-spacing: 1px;
-        }
-        .welcome-avatar .edit-btn {
-            position: absolute; bottom: -2px; right: -2px;
-            width: 34px; height: 34px; border-radius: 50%;
-            background: var(--wcu-gold); color: #fff; border: 3px solid #fff;
-            display: flex; align-items: center; justify-content: center;
-            cursor: pointer; font-size: 14px;
-            transition: transform 0.15s, background 0.15s;
-            box-shadow: 0 4px 12px rgba(212,160,23,0.4);
-        }
-        .welcome-avatar .edit-btn:hover {
-            transform: scale(1.08);
-            background: #B8860B;
-        }
+        .welcome { background: #fff; border-radius: 12px; padding: 28px 32px; box-shadow: 0 8px 30px rgba(27,58,92,0.06); margin-bottom: 24px; display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+        .welcome-avatar { position: relative; flex-shrink: 0; }
+        .welcome-avatar .avatar-ring { width: 96px; height: 96px; border-radius: 50%; background: linear-gradient(135deg, var(--wcu-navy) 0%, var(--wcu-navy-dark) 100%); display: flex; align-items: center; justify-content: center; overflow: hidden; box-shadow: 0 8px 24px rgba(27,58,92,0.2); border: 4px solid #fff; outline: 3px solid var(--wcu-gold); outline-offset: -1px; }
+        .welcome-avatar .avatar-ring img { width: 100%; height: 100%; object-fit: cover; }
+        .welcome-avatar .avatar-ring span { color: #fff; font-weight: 800; font-size: 38px; letter-spacing: 1px; }
+        .welcome-avatar .edit-btn { position: absolute; bottom: -2px; right: -2px; width: 34px; height: 34px; border-radius: 50%; background: var(--wcu-gold); color: #fff; border: 3px solid #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 14px; transition: transform 0.15s, background 0.15s; box-shadow: 0 4px 12px rgba(212,160,23,0.4); }
+        .welcome-avatar .edit-btn:hover { transform: scale(1.08); background: #B8860B; }
 
         .welcome-text { flex: 1; min-width: 240px; }
         .welcome-text h1 { color: var(--wcu-navy); font-size: clamp(20px, 4vw, 24px); font-weight: 700; margin-bottom: 4px; }
         .welcome-text p { color: #6B7280; margin-bottom: 0; font-size: 14px; }
-        .role-pill { display: inline-block; background: #EEF3F9; color: var(--wcu-navy); padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; margin-top: 10px; }
+        .role-pill { display: inline-block; background: #EEF3F9; color: var(--wcu-navy); padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; margin-top: 10px; margin-right: 8px; }
+        .dept-pill { display: inline-block; background: #D4F4E0; color: #0F5132; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 700; margin-top: 10px; }
 
         /* ===== PHOTO MODAL ===== */
-        .photo-modal {
-            display: none; position: fixed; inset: 0;
-            background: rgba(27,58,92,0.6);
-            z-index: 9999;
-            align-items: center; justify-content: center;
-            padding: 20px;
-            backdrop-filter: blur(6px);
-            -webkit-backdrop-filter: blur(6px);
-        }
+        .photo-modal { display: none; position: fixed; inset: 0; background: rgba(27,58,92,0.6); z-index: 9999; align-items: center; justify-content: center; padding: 20px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
         .photo-modal.open { display: flex; }
-        .photo-modal-content {
-            background: #fff; border-radius: 16px;
-            max-width: 460px; width: 100%;
-            box-shadow: 0 24px 64px rgba(0,0,0,0.35);
-            animation: pmSlide 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-        }
-        @keyframes pmSlide {
-            from { opacity: 0; transform: translateY(24px) scale(0.97); }
-            to   { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        .photo-modal-header {
-            padding: 18px 22px; border-bottom: 1px solid #E5E7EB;
-            display: flex; align-items: center; gap: 12px;
-        }
-        .photo-modal-header h5 {
-            margin: 0; color: var(--wcu-navy); font-weight: 700;
-            font-size: 16px; flex: 1;
-        }
-        .photo-modal-header .close-x {
-            background: none; border: none; font-size: 22px;
-            color: #9CA3AF; cursor: pointer; line-height: 1;
-            width: 32px; height: 32px; border-radius: 8px;
-            display: flex; align-items: center; justify-content: center;
-        }
+        .photo-modal-content { background: #fff; border-radius: 16px; max-width: 460px; width: 100%; box-shadow: 0 24px 64px rgba(0,0,0,0.35); animation: pmSlide 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
+        @keyframes pmSlide { from { opacity: 0; transform: translateY(24px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        .photo-modal-header { padding: 18px 22px; border-bottom: 1px solid #E5E7EB; display: flex; align-items: center; gap: 12px; }
+        .photo-modal-header h5 { margin: 0; color: var(--wcu-navy); font-weight: 700; font-size: 16px; flex: 1; }
+        .photo-modal-header .close-x { background: none; border: none; font-size: 22px; color: #9CA3AF; cursor: pointer; line-height: 1; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
         .photo-modal-header .close-x:hover { background: #F4F5F7; color: #374151; }
-
         .photo-modal-body { padding: 24px 22px; }
-        .photo-preview-box {
-            width: 160px; height: 160px;
-            margin: 0 auto 20px;
-            border-radius: 50%;
-            background: #F4F5F7;
-            display: flex; align-items: center; justify-content: center;
-            overflow: hidden;
-            border: 4px dashed #D1D5DB;
-            position: relative;
-        }
-        .photo-preview-box img {
-            width: 100%; height: 100%; object-fit: cover;
-        }
-        .photo-preview-box .hint {
-            font-size: 12px; color: #9CA3AF; text-align: center;
-            padding: 20px; line-height: 1.5;
-        }
-        .photo-preview-box .initials-big {
-            font-size: 58px; font-weight: 800; color: #9CA3AF;
-            letter-spacing: 2px;
-        }
-
-        .photo-file-label {
-            display: block; text-align: center;
-            background: #EEF3F9; color: var(--wcu-navy);
-            padding: 12px 18px; border-radius: 10px;
-            cursor: pointer; font-weight: 600; font-size: 14px;
-            transition: background 0.15s;
-            border: 1.5px solid #DCE6F1;
-        }
+        .photo-preview-box { width: 160px; height: 160px; margin: 0 auto 20px; border-radius: 50%; background: #F4F5F7; display: flex; align-items: center; justify-content: center; overflow: hidden; border: 4px dashed #D1D5DB; position: relative; }
+        .photo-preview-box img { width: 100%; height: 100%; object-fit: cover; }
+        .photo-preview-box .initials-big { font-size: 58px; font-weight: 800; color: #9CA3AF; letter-spacing: 2px; }
+        .photo-file-label { display: block; text-align: center; background: #EEF3F9; color: var(--wcu-navy); padding: 12px 18px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 14px; transition: background 0.15s; border: 1.5px solid #DCE6F1; }
         .photo-file-label:hover { background: #DCE6F1; }
         .photo-file-label input { display: none; }
-
-        .photo-help {
-            font-size: 12px; color: #6B7280; text-align: center;
-            margin-top: 12px; line-height: 1.5;
-        }
-
-        .photo-modal-footer {
-            padding: 16px 22px 22px;
-            display: flex; gap: 10px; flex-wrap: wrap;
-        }
-        .btn-photo-primary {
-            flex: 1; min-width: 140px;
-            background: var(--wcu-navy); color: #fff; border: none;
-            padding: 12px 20px; border-radius: 10px;
-            font-weight: 600; font-size: 14px;
-            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-            cursor: pointer; transition: background 0.15s;
-        }
+        .photo-help { font-size: 12px; color: #6B7280; text-align: center; margin-top: 12px; line-height: 1.5; }
+        .photo-modal-footer { padding: 16px 22px 22px; display: flex; gap: 10px; flex-wrap: wrap; }
+        .btn-photo-primary { flex: 1; min-width: 140px; background: var(--wcu-navy); color: #fff; border: none; padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background 0.15s; }
         .btn-photo-primary:hover:not(:disabled) { background: var(--wcu-navy-dark); }
         .btn-photo-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-        .btn-photo-outline {
-            flex: 1; min-width: 140px;
-            background: #fff; color: #4B5563; border: 1.5px solid #E5E7EB;
-            padding: 12px 20px; border-radius: 10px;
-            font-weight: 600; font-size: 14px;
-            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-            cursor: pointer; transition: background 0.15s;
-        }
+        .btn-photo-outline { flex: 1; min-width: 140px; background: #fff; color: #4B5563; border: 1.5px solid #E5E7EB; padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background 0.15s; }
         .btn-photo-outline:hover { background: #F4F5F7; }
-        .btn-photo-remove {
-            flex: 1; min-width: 140px;
-            background: #fff; color: #dc3545; border: 1.5px solid #F5C6CB;
-            padding: 12px 20px; border-radius: 10px;
-            font-weight: 600; font-size: 14px;
-            display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-            cursor: pointer; transition: background 0.15s;
-            text-decoration: none;
-        }
+        .btn-photo-remove { flex: 1; min-width: 140px; background: #fff; color: #dc3545; border: 1.5px solid #F5C6CB; padding: 12px 20px; border-radius: 10px; font-weight: 600; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background 0.15s; text-decoration: none; }
         .btn-photo-remove:hover { background: #FEF2F3; }
 
-        .letter-reminder {
-            background: linear-gradient(135deg, #FFF8E1 0%, #FFFCF0 100%);
-            border: 1px solid #FFE69C; border-left: 5px solid #D4A017;
-            border-radius: 12px; padding: 18px 22px; margin-bottom: 24px;
-            display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-            animation: reminderPulse 2.5s ease-in-out infinite;
-        }
-        @keyframes reminderPulse {
-            0%, 100% { box-shadow: 0 0 0 0 rgba(212,160,23,0.15); }
-            50%      { box-shadow: 0 0 0 8px rgba(212,160,23,0.05); }
-        }
+        .letter-reminder { background: linear-gradient(135deg, #FFF8E1 0%, #FFFCF0 100%); border: 1px solid #FFE69C; border-left: 5px solid #D4A017; border-radius: 12px; padding: 18px 22px; margin-bottom: 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; animation: reminderPulse 2.5s ease-in-out infinite; }
+        @keyframes reminderPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(212,160,23,0.15); } 50% { box-shadow: 0 0 0 8px rgba(212,160,23,0.05); } }
         .letter-reminder .icon { width: 52px; height: 52px; border-radius: 12px; background: #fff; color: #D4A017; display: flex; align-items: center; justify-content: center; font-size: 26px; flex-shrink: 0; box-shadow: 0 4px 12px rgba(212,160,23,0.2); }
         .letter-reminder .content { flex: 1; min-width: 220px; }
         .letter-reminder h6 { color: #7A5A00; font-weight: 700; font-size: 15px; margin-bottom: 4px; }
@@ -368,6 +232,7 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
             <div class="topbar-sub">Student Internship Payment Management System</div>
         </div>
         <div class="topbar-right">
+            <?php echo render_notification_bell($pdo, $user_id); ?>
             <span class="topbar-user">
                 <?php echo user_avatar($my_photo, $full_name, 28); ?>
                 <span class="user-name"><?php echo htmlspecialchars($full_name); ?></span>
@@ -384,9 +249,11 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
                 <a href="admin_vp.php"><i class="bi bi-briefcase"></i> Admin VP Panel</a>
             <?php elseif ($role === 'industrial_linkage'): ?>
                 <a href="industrial.php"><i class="bi bi-diagram-3"></i> Industrial Linkage Panel</a>
-            <?php elseif ($role === 'finance'): ?>
+            <?php elseif (in_array($role, ['finance', 'finance_head'])): ?>
                 <a href="finance.php"><i class="bi bi-cash-coin"></i> Finance Panel</a>
+                <a href="finance_head.php"><i class="bi bi-shield-check"></i> Finance Head Panel</a>
             <?php endif; ?>
+            <a href="edit_profile.php"><i class="bi bi-person-gear"></i> Profile</a>
             <a href="change_password.php"><i class="bi bi-key"></i> Password</a>
             <a href="logout.php?token=<?php echo urlencode(csrf_token()); ?>"><i class="bi bi-box-arrow-right"></i> Logout</a>
         </div>
@@ -421,9 +288,14 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
         </div>
 
         <div class="welcome-text">
-            <h1>Welcome, <?php echo htmlspecialchars($full_name); ?> 👋</h1>
+            <h1><?php echo get_greeting(); ?>, <?php echo htmlspecialchars($full_name); ?> 👋</h1>
             <p>Signed in as <strong><?php echo htmlspecialchars($role_label); ?></strong> &middot; ID: <?php echo htmlspecialchars($inst_id); ?></p>
-            <span class="role-pill"><?php echo htmlspecialchars($role_label); ?></span>
+            <div>
+                <span class="role-pill"><?php echo htmlspecialchars($role_label); ?></span>
+                <?php if ($role === 'student' && $my_dept): ?>
+                    <span class="dept-pill"><i class="bi bi-mortarboard-fill"></i> <?php echo htmlspecialchars($my_dept); ?> - Year <?php echo htmlspecialchars($my_year); ?></span>
+                <?php endif; ?>
+            </div>
         </div>
     </div>
 
@@ -483,19 +355,19 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
 
         <div class="action-grid">
             <?php $is_rejected = ($my_request && $my_request['status'] === 'rejected'); ?>
-
+            <a class="action-card" href="submit_placement.php" style="border-color: #D4A017; background: #FFFCF0;">
+                <div class="icon" style="background: #FEF9E7; color: #D4A017;"><i class="bi bi-briefcase-fill"></i></div>
+                <h6 style="color: #8A6300;">Apply for Placement</h6>
+                <p style="color: #8A6300;">Declare your organization and expected dates before you go</p>
+            </a>
             <a class="action-card" href="submit_return.php">
                 <div class="icon"><i class="bi bi-file-earmark-text"></i></div>
                 <h6>Submit Return Form</h6>
                 <p>
                     <?php
-                        if (!$my_return) {
-                            echo 'Fill in your internship details';
-                        } elseif ($is_rejected) {
-                            echo 'Update your details (rejected)';
-                        } else {
-                            echo 'Already submitted ✓';
-                        }
+                        if (!$my_return) { echo 'Fill in your internship details'; }
+                        elseif ($is_rejected) { echo 'Update your details (rejected)'; }
+                        else { echo 'Already submitted ✓'; }
                     ?>
                 </p>
             </a>
@@ -505,15 +377,10 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
                 <h6>Upload Completion Letter</h6>
                 <p>
                     <?php
-                        if (!$my_return) {
-                            echo 'Submit return form first';
-                        } elseif ($is_rejected && $my_letters) {
-                            echo 'Re-upload letter (rejected)';
-                        } elseif ($my_letters) {
-                            echo 'Uploaded ✓';
-                        } else {
-                            echo '⚠ Upload your letter';
-                        }
+                        if (!$my_return) { echo 'Submit return form first'; }
+                        elseif ($is_rejected && $my_letters) { echo 'Re-upload letter (rejected)'; }
+                        elseif ($my_letters) { echo 'Uploaded ✓'; }
+                        else { echo '⚠ Upload your letter'; }
                     ?>
                 </p>
             </a>
@@ -579,18 +446,21 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
                 <p>Verify organizations and batches</p>
             </a>
         </div>
-    <?php elseif ($role === 'finance'): ?>
+            <?php elseif (in_array($role, ['finance', 'finance_head'])): ?>
         <div class="action-grid">
             <a class="action-card" href="finance.php">
                 <div class="icon"><i class="bi bi-cash-coin"></i></div>
-                <h6>Finance Office Panel</h6>
-                <p>Process TeleBirr payments</p>
+                <h6>Finance Panel</h6>
+                <p><?php echo $role === 'finance_head' ? 'Review & release funds' : 'Process TeleBirr payments'; ?></p>
             </a>
         </div>
-    <?php else: ?>
-        <div class="panel">
-            <h5>Your dashboard</h5>
-            <div class="empty">Your role-specific dashboard will be built soon.</div>
+    <?php elseif ($role === 'finance_head'): ?>
+        <div class="action-grid">
+            <a class="action-card" href="finance_head.php">
+                <div class="icon"><i class="bi bi-shield-check"></i></div>
+                <h6>Finance Head Panel</h6>
+                <p>Approve & release funds</p>
+            </a>
         </div>
     <?php endif; ?>
 
@@ -610,15 +480,12 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
 <!-- ============ PHOTO MODAL ============ -->
 <div class="photo-modal" id="photoModal" onclick="if (event.target === this) closePhotoModal();">
     <div class="photo-modal-content" role="dialog" aria-modal="true">
-
         <div class="photo-modal-header">
             <i class="bi bi-camera-fill" style="color: var(--wcu-gold); font-size: 20px;"></i>
             <h5>Profile Photo</h5>
             <button class="close-x" type="button" onclick="closePhotoModal()" aria-label="Close">&times;</button>
         </div>
-
         <div class="photo-modal-body">
-
             <div class="photo-preview-box" id="photoPreviewBox">
                 <?php if ($has_photo): ?>
                     <img src="<?php echo htmlspecialchars($my_photo); ?>" id="photoPreview" alt="Preview">
@@ -627,30 +494,21 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
                     <img id="photoPreview" alt="Preview" style="display:none;">
                 <?php endif; ?>
             </div>
-
             <form method="POST" action="upload_photo.php" enctype="multipart/form-data" id="photoForm">
                 <?php echo csrf_field(); ?>
                 <input type="hidden" name="action" value="upload">
-
                 <label class="photo-file-label" for="photoInput">
                     <i class="bi bi-image"></i> Choose Photo
                     <input type="file" name="photo" id="photoInput" accept="image/jpeg,image/jpg,image/png">
                 </label>
-
-                <div class="photo-help">
-                    JPG, JPEG, or PNG &middot; Max 4 MB
-                </div>
-
+                <div class="photo-help">JPG, JPEG, or PNG &middot; Max 4 MB</div>
                 <div class="photo-modal-footer" style="padding: 18px 0 0;">
                     <button type="submit" class="btn-photo-primary" id="photoUploadBtn" disabled>
                         <i class="bi bi-cloud-upload-fill"></i> Upload
                     </button>
-                    <button type="button" class="btn-photo-outline" onclick="closePhotoModal()">
-                        Cancel
-                    </button>
+                    <button type="button" class="btn-photo-outline" onclick="closePhotoModal()">Cancel</button>
                 </div>
             </form>
-
             <?php if ($has_photo): ?>
                 <form method="POST" action="upload_photo.php" style="margin-top:10px;" onsubmit="return confirm('Remove your current profile photo?');">
                     <?php echo csrf_field(); ?>
@@ -660,23 +518,15 @@ $current_index   = array_search($current_status_key, $workflow_keys, true);
                     </button>
                 </form>
             <?php endif; ?>
-
         </div>
     </div>
 </div>
 
 <script>
-function openPhotoModal() {
-    document.getElementById('photoModal').classList.add('open');
-}
-function closePhotoModal() {
-    document.getElementById('photoModal').classList.remove('open');
-}
-document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closePhotoModal();
-});
+function openPhotoModal() { document.getElementById('photoModal').classList.add('open'); }
+function closePhotoModal() { document.getElementById('photoModal').classList.remove('open'); }
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePhotoModal(); });
 
-// Live preview + validation
 (function() {
     const input = document.getElementById('photoInput');
     const preview = document.getElementById('photoPreview');
@@ -684,38 +534,14 @@ document.addEventListener('keydown', function (e) {
     const btn = document.getElementById('photoUploadBtn');
     const MAX_MB = 4;
     const ALLOWED = ['image/jpeg', 'image/jpg', 'image/png'];
-
     if (!input) return;
-
     input.addEventListener('change', function () {
-        if (!input.files || input.files.length === 0) {
-            btn.disabled = true;
-            return;
-        }
+        if (!input.files || input.files.length === 0) { btn.disabled = true; return; }
         const file = input.files[0];
-
-        if (!ALLOWED.includes(file.type)) {
-            alert('Only JPG, JPEG, or PNG files are allowed.');
-            input.value = '';
-            btn.disabled = true;
-            return;
-        }
-
-        if (file.size > MAX_MB * 1024 * 1024) {
-            const mb = (file.size / 1024 / 1024).toFixed(2);
-            alert('Your photo is ' + mb + ' MB — the maximum is ' + MAX_MB + ' MB.');
-            input.value = '';
-            btn.disabled = true;
-            return;
-        }
-
-        // Preview
+        if (!ALLOWED.includes(file.type)) { alert('Only JPG, JPEG, or PNG files are allowed.'); input.value = ''; btn.disabled = true; return; }
+        if (file.size > MAX_MB * 1024 * 1024) { alert('Your photo is ' + (file.size / 1024 / 1024).toFixed(2) + ' MB — the maximum is ' + MAX_MB + ' MB.'); input.value = ''; btn.disabled = true; return; }
         const reader = new FileReader();
-        reader.onload = function (e) {
-            preview.src = e.target.result;
-            preview.style.display = 'block';
-            if (initials) initials.style.display = 'none';
-        };
+        reader.onload = function (e) { preview.src = e.target.result; preview.style.display = 'block'; if (initials) initials.style.display = 'none'; };
         reader.readAsDataURL(file);
         btn.disabled = false;
     });

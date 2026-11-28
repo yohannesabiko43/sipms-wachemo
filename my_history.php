@@ -106,6 +106,26 @@ $status_labels = [
         .ref-pill { display: inline-block; background: #EEF3F9; color: var(--wcu-navy); font-family: monospace; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 10px; }
         .rej-note { font-size: 12px; color: #842029; margin-top: 4px; font-style: italic; }
 
+        /* NEW PDF BUTTON STYLE WITH TEXT */
+        .btn-pdf-small {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            background: #dc3545;
+            color: #fff !important;
+            padding: 5px 12px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: background 0.15s, transform 0.15s;
+            white-space: nowrap;
+        }
+        .btn-pdf-small:hover {
+            background: #b02a37;
+            transform: translateY(-2px);
+        }
+
         .empty { text-align: center; padding: 50px 30px; color: #9CA3AF; font-size: 14px; }
         .empty i { font-size: 42px; color: #D1D5DB; display: block; margin-bottom: 14px; }
 
@@ -205,7 +225,13 @@ $status_labels = [
                                 </td>
                                 <td>
                                     <?php if (!empty($r['reference'])): ?>
-                                        <span class="ref-pill"><?php echo htmlspecialchars($r['reference']); ?></span>
+                                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                            <span class="ref-pill"><?php echo htmlspecialchars($r['reference']); ?></span>
+                                            <!-- UPDATED PDF BUTTON WITH TEXT -->
+                                            <a href="download_receipt.php?ref=<?php echo urlencode($r['reference']); ?>" class="btn-pdf-small" title="Download PDF Receipt">
+                                                <i class="bi bi-file-earmark-pdf"></i> Download PDF
+                                            </a>
+                                        </div>
                                     <?php else: ?>
                                         <span style="color:#9CA3AF;">—</span>
                                     <?php endif; ?>

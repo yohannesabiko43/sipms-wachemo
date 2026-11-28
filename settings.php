@@ -21,13 +21,10 @@ $message_type = '';
 
 // Handle save
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    // ---------- CSRF CHECK ----------
     if (!csrf_verify($_POST['csrf_token'] ?? '')) {
         $message = 'Security check failed. Please refresh the page and try again.';
         $message_type = 'error';
     } else {
-
         $daily_rate       = trim($_POST['daily_rate'] ?? '');
         $monthly_rate     = trim($_POST['monthly_rate'] ?? '');
         $inst_name        = trim($_POST['institution_name'] ?? '');
@@ -41,6 +38,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $allowed_types    = trim($_POST['allowed_file_types'] ?? '');
         $service_fee      = trim($_POST['telebirr_service_fee'] ?? '');
         $min_amount       = trim($_POST['min_payment_amount'] ?? '');
+        
+        // NEW SETTINGS (Checkboxes)
+        $maintenance_mode  = isset($_POST['maintenance_mode']) ? '1' : '0';
+        $registration_open = isset($_POST['registration_open']) ? '1' : '0';
 
         if (!is_numeric($daily_rate) || (float)$daily_rate <= 0) {
             $message = 'Daily rate must be a positive number.';
@@ -81,6 +82,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $upd->execute([$allowed_types, 'allowed_file_types']);
                 $upd->execute([number_format((float)$service_fee, 2, '.', ''), 'telebirr_service_fee']);
                 $upd->execute([number_format((float)$min_amount, 2, '.', ''), 'min_payment_amount']);
+                
+                // Save new settings
+                $upd->execute([$maintenance_mode, 'maintenance_mode']);
+                $upd->execute([$registration_open, 'registration_open']);
 
                 $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_type, ip_address) VALUES (?, 'UPDATE_SETTINGS', 'system', ?)");
                 $log->execute([$user_id, $_SERVER['REMOTE_ADDR'] ?? null]);
@@ -123,6 +128,10 @@ $max_upload_mb    = $settings['max_upload_mb']        ?? '5';
 $allowed_types    = $settings['allowed_file_types']   ?? 'pdf,jpg,jpeg,png';
 $service_fee      = $settings['telebirr_service_fee'] ?? '0';
 $min_amount       = $settings['min_payment_amount']   ?? '1';
+
+// New settings
+$maintenance_mode  = $settings['maintenance_mode']  ?? '0';
+$registration_open = $settings['registration_open'] ?? '1';
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -205,7 +214,31 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
             margin-top: 8px;
         }
         .hint-box strong { color: #4A3800; }
-        .hint-box code { background: #FFF; color: #4A3800; padding: 1px 6px; border-radius: 4px; }
+
+        /* TOGGLE SWITCHES */
+        .toggle-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #F8FAFC;
+            border: 1px solid var(--wcu-border);
+            border-radius: 10px;
+            padding: 16px 20px;
+            margin-bottom: 12px;
+            transition: background 0.2s;
+        }
+        .toggle-row:hover { background: #F4F5F7; }
+        .toggle-info h6 { margin: 0 0 4px; font-weight: 700; color: var(--wcu-navy); font-size: 14px; }
+        .toggle-info p { margin: 0; font-size: 12px; color: #6B7280; }
+        
+        .form-check-input {
+            width: 3em;
+            height: 1.5em;
+            cursor: pointer;
+            border-color: #9CA3AF;
+        }
+        .form-check-input:checked { background-color: var(--wcu-navy); border-color: var(--wcu-navy); }
+        .form-check-input:focus { box-shadow: 0 0 0 3px rgba(27,58,92,0.15); border-color: var(--wcu-navy); }
 
         .btn-save {
             background: var(--wcu-navy); color: #fff; border: none;
@@ -247,7 +280,7 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
 <main class="container-main">
 
     <div class="page-title">System Settings</div>
-    <div class="page-sub">Configure the payment rates, institution details, and system policies used across the application.</div>
+    <div class="page-sub">Configure system locks, payment rates, and institution details.</div>
 
     <?php if ($message): ?>
         <div class="alert <?php echo $message_type === 'success' ? 'alert-success' : 'alert-danger'; ?>" style="font-size:14px;">
@@ -258,6 +291,32 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
     <div class="form-card">
         <form method="POST" action="settings.php">
             <?php echo csrf_field(); ?>
+
+            <!-- ============ 0. SYSTEM CONTROLS (NEW) ============ -->
+            <div class="form-section">
+                <h5><i class="bi bi-shield-lock-fill"></i> System Controls & Locks</h5>
+                <p class="help">Instantly lock the system for maintenance or close new student registrations.</p>
+
+                <div class="toggle-row">
+                    <div class="toggle-info">
+                        <h6>Maintenance Mode</h6>
+                        <p>If ON, the entire site goes offline. Only Admins can log in.</p>
+                    </div>
+                    <div class="form-check form-switch" style="margin:0; min-height:auto;">
+                        <input class="form-check-input" type="checkbox" name="maintenance_mode" id="maintenance_mode" <?php echo $maintenance_mode === '1' ? 'checked' : ''; ?>>
+                    </div>
+                </div>
+
+                <div class="toggle-row">
+                    <div class="toggle-info">
+                        <h6>Registration Open</h6>
+                        <p>If OFF, students cannot create new accounts. Existing users can still log in.</p>
+                    </div>
+                    <div class="form-check form-switch" style="margin:0; min-height:auto;">
+                        <input class="form-check-input" type="checkbox" name="registration_open" id="registration_open" <?php echo $registration_open === '1' ? 'checked' : ''; ?>>
+                    </div>
+                </div>
+            </div>
 
             <!-- ============ 1. INSTITUTION INFORMATION ============ -->
             <div class="form-section">
@@ -302,9 +361,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                                    placeholder="WCUSU_Chat"
                                    value="<?php echo htmlspecialchars($telegram_chat); ?>">
                         </div>
-                        <div class="hint-box">
-                            <strong>Handle only</strong> (without @)
-                        </div>
                     </div>
 
                     <div class="col-md-4">
@@ -315,9 +371,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                                    placeholder="https://t.me/WCUSU"
                                    value="<?php echo htmlspecialchars($telegram_channel); ?>">
                         </div>
-                        <div class="hint-box">
-                            <strong>Full URL</strong>
-                        </div>
                     </div>
 
                     <div class="col-md-4">
@@ -327,9 +380,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                             <input type="text" name="youtube_channel" class="form-control"
                                    placeholder="https://youtube.com/@..."
                                    value="<?php echo htmlspecialchars($youtube_channel); ?>">
-                        </div>
-                        <div class="hint-box">
-                            <strong>Full URL</strong>
                         </div>
                     </div>
                 </div>
@@ -349,11 +399,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                                    step="0.01" min="1" required
                                    value="<?php echo htmlspecialchars($daily_rate); ?>">
                         </div>
-                        <div class="hint-box">
-                            <strong>Example:</strong>
-                            30 days × <?php echo number_format((float)$daily_rate, 2); ?> =
-                            <strong><?php echo number_format(30 * (float)$daily_rate, 2); ?> ETB</strong>
-                        </div>
                     </div>
 
                     <div class="col-md-6">
@@ -363,9 +408,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                             <input type="number" name="monthly_rate" class="form-control"
                                    step="0.01" min="1" required
                                    value="<?php echo htmlspecialchars($monthly_rate); ?>">
-                        </div>
-                        <div class="hint-box">
-                            <strong>Reference:</strong> 30 × daily rate.
                         </div>
                     </div>
 
@@ -377,9 +419,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                                    step="0.01" min="0" required
                                    value="<?php echo htmlspecialchars($service_fee); ?>">
                         </div>
-                        <div class="hint-box">
-                            <strong>Note:</strong> Flat fee added per transaction. Set 0 for no fee.
-                        </div>
                     </div>
 
                     <div class="col-md-6">
@@ -389,9 +428,6 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                             <input type="number" name="min_payment_amount" class="form-control"
                                    step="0.01" min="1" required
                                    value="<?php echo htmlspecialchars($min_amount); ?>">
-                        </div>
-                        <div class="hint-box">
-                            <strong>Note:</strong> Finance cannot pay less than this.
                         </div>
                     </div>
                 </div>
@@ -411,18 +447,12 @@ $min_amount       = $settings['min_payment_amount']   ?? '1';
                                    min="1" max="50" step="1" required
                                    value="<?php echo htmlspecialchars($max_upload_mb); ?>">
                         </div>
-                        <div class="hint-box">
-                            <strong>Range:</strong> 1 – 50 MB. Recommended: 5 MB.
-                        </div>
                     </div>
 
                     <div class="col-md-6">
                         <label class="form-label">Allowed File Types</label>
                         <input type="text" name="allowed_file_types" class="form-control" required
                                value="<?php echo htmlspecialchars($allowed_types); ?>">
-                        <div class="hint-box">
-                            <strong>Format:</strong> Comma-separated, no dots. Example: <code>pdf,jpg,png</code>
-                        </div>
                     </div>
                 </div>
             </div>

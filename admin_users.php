@@ -32,28 +32,16 @@ $role_labels = [
 ];
 
 $banks = [
-    'Commercial Bank of Ethiopia (CBE)',
-    'Awash Bank',
-    'Dashen Bank',
-    'Bank of Abyssinia',
-    'Wegagen Bank',
-    'United Bank',
-    'Nib International Bank',
-    'Cooperative Bank of Oromia',
-    'Lion International Bank',
-    'Zemen Bank',
-    'Berhan Bank',
-    'Abay Bank',
-    'Bunna Bank',
-    'Amhara Bank',
-    'Tsehay Bank',
-    'Other',
+    'Commercial Bank of Ethiopia (CBE)', 'Awash Bank', 'Dashen Bank', 'Bank of Abyssinia', 'Wegagen Bank',
+    'United Bank', 'Nib International Bank', 'Cooperative Bank of Oromia', 'Lion International Bank',
+    'Zemen Bank', 'Berhan Bank', 'Abay Bank', 'Bunna Bank', 'Amhara Bank', 'Tsehay Bank', 'Other',
 ];
+
+$departments = ['CS', 'IT', 'IS', 'SE'];
+$year_levels = [1, 2, 3, 4, 5];
 
 // ---------- Handle actions ----------
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-
-    // ---------- CSRF CHECK ----------
     if (!csrf_verify($_POST['csrf_token'] ?? '')) {
         $message = 'Security check failed. Please refresh the page and try again.';
         $message_type = 'error';
@@ -70,30 +58,69 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $ph  = trim($_POST['phone'] ?? '');
             $rl  = trim($_POST['role'] ?? '');
             $pw  = $_POST['password'] ?? '';
+            $dept = trim($_POST['department'] ?? '');
+            $year = (int)($_POST['year_level'] ?? 0);
 
-            if ($fn === '' || $iid === '' || $un === '' || $rl === '' || strlen($pw) < 6) {
-                $message = 'All fields required. Password min 6 characters.';
-                $message_type = 'error';
-            } elseif (!array_key_exists($rl, $role_labels)) {
-                $message = 'Invalid role selected.';
-                $message_type = 'error';
-            } else {
-                $chk = $pdo->prepare("SELECT user_id FROM users WHERE username = ? OR institution_id = ? LIMIT 1");
-                $chk->execute([$un, $iid]);
-                if ($chk->fetch()) {
-                    $message = 'Username or Institution ID already exists.';
+            // Validate Department/Year rules if creating a student
+            if ($rl === 'student') {
+                $eligibility = internship_eligibility_error($dept, $year);
+                if ($eligibility !== null) {
+                    $message = $eligibility;
+                    $message_type = 'error';
+                }
+            }
+
+            if (empty($message)) {
+                if ($fn === '' || $iid === '' || $un === '' || $rl === '' || strlen($pw) < 6) {
+                    $message = 'All fields required. Password min 6 characters.';
+                    $message_type = 'error';
+                } elseif (!array_key_exists($rl, $role_labels)) {
+                    $message = 'Invalid role selected.';
                     $message_type = 'error';
                 } else {
-                    $hash = password_hash($pw, PASSWORD_DEFAULT);
-                    $ins = $pdo->prepare("INSERT INTO users (full_name, institution_id, username, password_hash, email, phone, role, account_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'active')");
-                    $ins->execute([$fn, $iid, $un, $hash, $em, $ph, $rl]);
-                    $new_id = (int)$pdo->lastInsertId();
+                    $chk = $pdo->prepare("SELECT user_id FROM users WHERE username = ? OR institution_id = ? LIMIT 1");
+                    $chk->execute([$un, $iid]);
+                    if ($chk->fetch()) {
+                        $message = 'Username or Institution ID already exists.';
+                        $message_type = 'error';
+                    } else {
+                        $hash = password_hash($pw, PASSWORD_DEFAULT);
+                        
+                        if ($rl !== 'student') {
+                            $dept = null;
+                            $year = null;
+                        }
 
-                    $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'ADMIN_CREATE_USER', ?, 'user', ?)");
-                    $log->execute([$admin_id, $new_id, $_SERVER['REMOTE_ADDR'] ?? null]);
+                        $ins = $pdo->prepare("INSERT INTO users (full_name, institution_id, username, password_hash, email, phone, role, account_status, department, year_level) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)");
+                        $ins->execute([$fn, $iid, $un, $hash, $em, $ph, $rl, $dept, $year]);
+                        $new_id = (int)$pdo->lastInsertId();
 
-                    $message = "User '$fn' created successfully as {$role_labels[$rl]}.";
-                    $message_type = 'success';
+                        // --- NEW EMAIL SENDING CODE ---
+                        if (!empty($em)) {
+                            $email_subject = "Your SIPMS Account Credentials";
+                            $email_body = "
+                                <div style='font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #E5E7EB; border-radius: 8px;'>
+                                    <h2 style='color: #1B3A5C;'>Welcome to SIPMS</h2>
+                                    <p>Hello <strong>" . htmlspecialchars($fn) . "</strong>,</p>
+                                    <p>Your account has been created by the University. Here are your login credentials:</p>
+                                    <div style='background: #F7F8FA; padding: 15px; border-radius: 6px; margin: 20px 0;'>
+                                        <p style='margin: 5px 0;'><strong>Username:</strong> " . htmlspecialchars($un) . "</p>
+                                        <p style='margin: 5px 0;'><strong>Password:</strong> " . htmlspecialchars($pw) . "</p>
+                                    </div>
+                                    <p>Please log in at the SIPMS portal and change your password immediately for security.</p>
+                                    <p style='font-size: 12px; color: #6B7280; margin-top: 30px;'>If you did not expect this email, please contact the CS Department.</p>
+                                </div>
+                            ";
+                            send_system_email($em, $fn, $email_subject, $email_body);
+                        }
+                        // --- END OF NEW EMAIL CODE ---
+
+                        $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'ADMIN_CREATE_USER', ?, 'user', ?)");
+                        $log->execute([$admin_id, $new_id, $_SERVER['REMOTE_ADDR'] ?? null]);
+
+                        $message = "User '$fn' created successfully as {$role_labels[$rl]}. An email with their credentials has been sent.";
+                        $message_type = 'success';
+                    }
                 }
             }
         }
@@ -110,54 +137,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $npw = trim($_POST['new_password'] ?? '');
             $bank_name = trim($_POST['bank_name'] ?? '');
             $bank_account = trim($_POST['bank_account_number'] ?? '');
+            $dept = trim($_POST['department'] ?? '');
+            $year = (int)($_POST['year_level'] ?? 0);
 
-            if ($uid <= 0 || $fn === '' || $iid === '' || $rl === '') {
-                $message = 'Missing required fields.';
-                $message_type = 'error';
-            } elseif (!array_key_exists($rl, $role_labels)) {
-                $message = 'Invalid role.';
-                $message_type = 'error';
-            } elseif (!in_array($st, ['pending', 'active', 'rejected'], true)) {
-                $message = 'Invalid status.';
-                $message_type = 'error';
-            } else {
-                if ($uid === $admin_id && $rl !== 'admin') {
-                    $message = 'You cannot change your own role.';
+            if ($rl === 'student') {
+                $eligibility = internship_eligibility_error($dept, $year);
+                if ($eligibility !== null) {
+                    $message = $eligibility;
+                    $message_type = 'error';
+                }
+            }
+
+            if (empty($message)) {
+                if ($uid <= 0 || $fn === '' || $iid === '' || $rl === '') {
+                    $message = 'Missing required fields.';
+                    $message_type = 'error';
+                } elseif (!array_key_exists($rl, $role_labels)) {
+                    $message = 'Invalid role.';
+                    $message_type = 'error';
+                } elseif (!in_array($st, ['pending', 'active', 'rejected'], true)) {
+                    $message = 'Invalid status.';
                     $message_type = 'error';
                 } else {
-                    $dup = $pdo->prepare("SELECT user_id FROM users WHERE institution_id = ? AND user_id != ? LIMIT 1");
-                    $dup->execute([$iid, $uid]);
-                    if ($dup->fetch()) {
-                        $message = 'Another user already has this Institution ID.';
+                    if ($uid === $admin_id && $rl !== 'admin') {
+                        $message = 'You cannot change your own role.';
                         $message_type = 'error';
                     } else {
-                        // If role is not student, clear bank fields (only students need bank)
-                        if ($rl !== 'student') {
-                            $bank_name = '';
-                            $bank_account = '';
-                        }
+                        $dup = $pdo->prepare("SELECT user_id FROM users WHERE institution_id = ? AND user_id != ? LIMIT 1");
+                        $dup->execute([$iid, $uid]);
+                        if ($dup->fetch()) {
+                            $message = 'Another user already has this Institution ID.';
+                            $message_type = 'error';
+                        } else {
+                            if ($rl !== 'student') {
+                                $bank_name = '';
+                                $bank_account = '';
+                                $dept = null;
+                                $year = null;
+                            }
 
-                        if ($npw !== '') {
-                            if (strlen($npw) < 6) {
-                                $message = 'New password must be at least 6 characters.';
-                                $message_type = 'error';
+                            if ($npw !== '') {
+                                if (strlen($npw) < 6) {
+                                    $message = 'New password must be at least 6 characters.';
+                                    $message_type = 'error';
+                                } else {
+                                    $hash = password_hash($npw, PASSWORD_DEFAULT);
+                                    $upd = $pdo->prepare("UPDATE users SET full_name=?, institution_id=?, email=?, phone=?, role=?, account_status=?, bank_name=?, bank_account_number=?, department=?, year_level=?, password_hash=? WHERE user_id=?");
+                                    $upd->execute([$fn, $iid, $em, $ph, $rl, $st, $bank_name ?: null, $bank_account ?: null, $dept, $year, $hash, $uid]);
+                                    $message = 'User updated successfully (including new password).';
+                                    $message_type = 'success';
+                                }
                             } else {
-                                $hash = password_hash($npw, PASSWORD_DEFAULT);
-                                $upd = $pdo->prepare("UPDATE users SET full_name=?, institution_id=?, email=?, phone=?, role=?, account_status=?, bank_name=?, bank_account_number=?, password_hash=? WHERE user_id=?");
-                                $upd->execute([$fn, $iid, $em, $ph, $rl, $st, $bank_name ?: null, $bank_account ?: null, $hash, $uid]);
-                                $message = 'User updated successfully (including new password).';
+                                $upd = $pdo->prepare("UPDATE users SET full_name=?, institution_id=?, email=?, phone=?, role=?, account_status=?, bank_name=?, bank_account_number=?, department=?, year_level=? WHERE user_id=?");
+                                $upd->execute([$fn, $iid, $em, $ph, $rl, $st, $bank_name ?: null, $bank_account ?: null, $dept, $year, $uid]);
+                                $message = 'User updated successfully.';
                                 $message_type = 'success';
                             }
-                        } else {
-                            $upd = $pdo->prepare("UPDATE users SET full_name=?, institution_id=?, email=?, phone=?, role=?, account_status=?, bank_name=?, bank_account_number=? WHERE user_id=?");
-                            $upd->execute([$fn, $iid, $em, $ph, $rl, $st, $bank_name ?: null, $bank_account ?: null, $uid]);
-                            $message = 'User updated successfully.';
-                            $message_type = 'success';
-                        }
 
-                        if ($message_type === 'success') {
-                            $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'ADMIN_UPDATE_USER', ?, 'user', ?)");
-                            $log->execute([$admin_id, $uid, $_SERVER['REMOTE_ADDR'] ?? null]);
+                            if ($message_type === 'success') {
+                                $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_id, target_type, ip_address) VALUES (?, 'ADMIN_UPDATE_USER', ?, 'user', ?)");
+                                $log->execute([$admin_id, $uid, $_SERVER['REMOTE_ADDR'] ?? null]);
+                            }
                         }
                     }
                 }
@@ -274,34 +314,35 @@ $users = $stmt->fetchAll();
 
         .empty { text-align: center; padding: 30px; color: #9CA3AF; font-size: 14px; }
 
-        /* Bank section in edit form */
-        .bank-section {
-            background: #F0FBF4;
-            border-left: 4px solid #198754;
-            border-radius: 8px;
-            padding: 16px 18px;
-            margin-top: 12px;
-        }
-        .bank-section .section-note {
-            font-size: 12px;
-            color: #0F5132;
-            margin-bottom: 10px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
+        .bank-section { background: #F0FBF4; border-left: 4px solid #198754; border-radius: 8px; padding: 16px 18px; margin-top: 12px; }
+        .bank-section .section-note { font-size: 12px; color: #0F5132; margin-bottom: 10px; display: flex; align-items: center; gap: 6px; }
         .bank-section .section-note i { color: #198754; }
+        .student-section { background: #EEF3F9; border-left: 4px solid var(--wcu-navy); border-radius: 8px; padding: 16px 18px; margin-top: 12px; }
+        .student-section .section-note { font-size: 12px; color: var(--wcu-navy); margin-bottom: 10px; display: flex; align-items: center; gap: 6px; }
 
-        .bank-cell {
-            font-family: monospace;
-            font-size: 12px;
-            color: #0F5132;
-            font-weight: 600;
+        .bank-cell { font-family: monospace; font-size: 12px; color: #0F5132; font-weight: 600; }
+        .bank-cell.missing { color: #8A6300; font-style: italic; font-weight: 500; }
+
+        .btn-bulk-import {
+            background: linear-gradient(135deg, #F5B700 0%, #D4A017 100%);
+            color: #fff !important;
+            border: none;
+            padding: 14px 28px;
+            border-radius: 10px;
+            font-weight: 700;
+            font-size: 15px;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            box-shadow: 0 6px 20px rgba(212, 160, 23, 0.4);
+            transition: all 0.3s ease;
         }
-        .bank-cell.missing {
-            color: #8A6300;
-            font-style: italic;
-            font-weight: 500;
+        .btn-bulk-import:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 10px 30px rgba(212, 160, 23, 0.6);
+            background: linear-gradient(135deg, #FFC107 0%, #E5B012 100%);
+            color: #fff !important;
         }
 
         @media (max-width: 700px) {
@@ -392,6 +433,33 @@ $users = $stmt->fetchAll();
                 </div>
 
                 <?php if ($edit_user['role'] === 'student'): ?>
+                <div class="student-section">
+                    <div class="section-note">
+                        <i class="bi bi-mortarboard-fill"></i>
+                        <strong>Academic Info</strong> — CS, IT, and IS: Year 3 only. SE: Year 4 only.
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <div class="form-label">Department</div>
+                            <select name="department" class="form-select">
+                                <option value="">— Select —</option>
+                                <?php foreach ($departments as $d): ?>
+                                    <option value="<?php echo $d; ?>" <?php echo ($edit_user['department'] ?? '') === $d ? 'selected' : ''; ?>><?php echo $d; ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-label">Year Level</div>
+                            <select name="year_level" class="form-select">
+                                <option value="">— Select —</option>
+                                <?php foreach ($year_levels as $y): ?>
+                                    <option value="<?php echo $y; ?>" <?php echo ($edit_user['year_level'] ?? '') == $y ? 'selected' : ''; ?>>Year <?php echo $y; ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="bank-section">
                     <div class="section-note">
                         <i class="bi bi-bank2"></i>
@@ -431,6 +499,23 @@ $users = $stmt->fetchAll();
         </div>
     <?php endif; ?>
 
+    <!-- =========== BULK IMPORT BANNER =========== -->
+    <div class="panel" style="background: linear-gradient(135deg, #EEF3F9 0%, #DCE6F1 100%); border-left: 5px solid var(--wcu-navy); padding: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
+            <div>
+                <h5 style="margin: 0 0 6px; padding: 0; border: none; color: var(--wcu-navy); font-size: 17px;">
+                    <i class="bi bi-people-fill"></i> Registrar Feed (Bulk Import)
+                </h5>
+                <p style="margin: 0; font-size: 14px; color: #374151;">
+                    Upload a CSV file from the University Registrar to create multiple student accounts at once.
+                </p>
+            </div>
+            <a href="bulk_import.php" class="btn-bulk-import">
+                <i class="bi bi-file-earmark-spreadsheet"></i> Go to Bulk Import
+            </a>
+        </div>
+    </div>
+
     <!-- =========== CREATE USER =========== -->
     <div class="panel">
         <h5><i class="bi bi-person-plus"></i> Create New User</h5>
@@ -461,7 +546,7 @@ $users = $stmt->fetchAll();
                 </div>
                 <div class="col-md-4">
                     <div class="form-label">Role *</div>
-                    <select name="role" class="form-select" required>
+                    <select name="role" class="form-select" required id="createRole">
                         <option value="">— Select Role —</option>
                         <?php foreach ($role_labels as $rk => $rl): ?>
                             <option value="<?php echo $rk; ?>"><?php echo htmlspecialchars($rl); ?></option>
@@ -471,6 +556,36 @@ $users = $stmt->fetchAll();
                 <div class="col-md-4">
                     <div class="form-label">Temporary Password * (min 6 chars)</div>
                     <input type="password" name="password" class="form-control" required minlength="6">
+                </div>
+            </div>
+
+            <!-- Dynamic Department/Year fields for Student creation -->
+            <div id="studentFields" style="display:none; margin-top:16px;">
+                <div class="student-section" style="margin-top:0;">
+                    <div class="section-note">
+                        <i class="bi bi-mortarboard-fill"></i>
+                        <strong>Academic Info</strong> — CS, IT, and IS: Year 3 only. SE: Year 4 only.
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <div class="form-label">Department *</div>
+                            <select name="department" class="form-select">
+                                <option value="">— Select —</option>
+                                <?php foreach ($departments as $d): ?>
+                                    <option value="<?php echo $d; ?>"><?php echo $d; ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-label">Year Level *</div>
+                            <select name="year_level" class="form-select">
+                                <option value="">— Select —</option>
+                                <?php foreach ($year_levels as $y): ?>
+                                    <option value="<?php echo $y; ?>">Year <?php echo $y; ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -507,9 +622,8 @@ $users = $stmt->fetchAll();
                             <th style="width:50px;">ID</th>
                             <th>Full Name</th>
                             <th>Institution ID</th>
-                            <th>Username</th>
+                            <th>Dept / Year</th>
                             <th>Role</th>
-                            <th>TeleBirr Phone / Bank</th>
                             <th>Status</th>
                             <th style="text-align:right;width:160px;">Actions</th>
                         </tr>
@@ -520,32 +634,15 @@ $users = $stmt->fetchAll();
                                 <td style="color:#9CA3AF;">#<?php echo (int)$u['user_id']; ?></td>
                                 <td><strong style="color:var(--wcu-navy);"><?php echo htmlspecialchars($u['full_name']); ?></strong></td>
                                 <td><?php echo htmlspecialchars($u['institution_id']); ?></td>
-                                <td><?php echo htmlspecialchars($u['username']); ?></td>
-                                <td><?php echo htmlspecialchars($role_labels[$u['role']] ?? $u['role']); ?></td>
-                                                               <td>
-                                    <?php if ($u['role'] === 'student'): ?>
-                                        <?php if (!empty($u['phone'])): ?>
-                                            <span style="font-family:monospace;font-size:12px;color:#0E7C3A;font-weight:700;">
-                                                <i class="bi bi-phone-fill"></i> <?php echo htmlspecialchars($u['phone']); ?>
-                                            </span>
-                                        <?php else: ?>
-                                            <span style="font-size:11px;font-weight:700;color:#8A6300;background:#FFF4DB;padding:3px 8px;border-radius:10px;display:inline-block;">
-                                                ⚠ No phone
-                                            </span>
-                                        <?php endif; ?>
-
-                                        <?php if (!empty($u['bank_account_number'])): ?>
-                                            <div style="font-size:10px;color:#9CA3AF;margin-top:3px;font-family:monospace;">
-                                                🏦 <?php echo htmlspecialchars($u['bank_account_number']); ?>
-                                                <?php if (!empty($u['bank_name'])): ?>
-                                                    · <?php echo htmlspecialchars($u['bank_name']); ?>
-                                                <?php endif; ?>
-                                            </div>
-                                        <?php endif; ?>
+                                <td>
+                                    <?php if ($u['role'] === 'student' && $u['department']): ?>
+                                        <span style="font-size:11px; font-weight:700; color:var(--wcu-navy);"><?php echo htmlspecialchars($u['department']); ?></span>
+                                        <span style="font-size:11px; color:#6B7280;"> - Year <?php echo (int)$u['year_level']; ?></span>
                                     <?php else: ?>
                                         <span style="color:#9CA3AF;font-size:12px;">—</span>
                                     <?php endif; ?>
                                 </td>
+                                <td><?php echo htmlspecialchars($role_labels[$u['role']] ?? $u['role']); ?></td>
                                 <td>
                                     <span class="badge-soft badge-<?php echo $u['account_status'] === 'active' ? 'ok' : ($u['account_status'] === 'pending' ? 'warn' : 'bad'); ?>">
                                         <?php echo htmlspecialchars($u['account_status']); ?>
@@ -575,6 +672,19 @@ $users = $stmt->fetchAll();
     </div>
 
 </main>
+
+<script>
+document.getElementById('createRole').addEventListener('change', function() {
+    var studentFields = document.getElementById('studentFields');
+    if (this.value === 'student') {
+        studentFields.style.display = 'block';
+        studentFields.querySelectorAll('select').forEach(sel => sel.setAttribute('required', 'required'));
+    } else {
+        studentFields.style.display = 'none';
+        studentFields.querySelectorAll('select').forEach(sel => sel.removeAttribute('required'));
+    }
+});
+</script>
 
 </body>
 </html>

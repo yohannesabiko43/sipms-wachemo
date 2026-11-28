@@ -20,7 +20,6 @@ $inst_id   = $_SESSION['institution_id'];
 $message = '';
 $message_type = '';
 
-// ---------- Load upload policy from settings ----------
 $MAX_UPLOAD_MB = 5;
 $ALLOWED_TYPES = ['pdf', 'jpg', 'jpeg', 'png'];
 try {
@@ -43,17 +42,14 @@ $max_size = $MAX_UPLOAD_MB * 1024 * 1024;
 $accept_attr = '.' . implode(',.', $ALLOWED_TYPES);
 $types_display = strtoupper(implode(', ', $ALLOWED_TYPES));
 
-// Load return form
 $stmt = $pdo->prepare("SELECT * FROM internship_returns WHERE student_id = ? ORDER BY return_id DESC LIMIT 1");
 $stmt->execute([$user_id]);
 $my_return = $stmt->fetch();
 
-// Load latest letter
 $stmt = $pdo->prepare("SELECT * FROM completion_letters WHERE student_id = ? ORDER BY letter_id DESC LIMIT 1");
 $stmt->execute([$user_id]);
 $existing_letter = $stmt->fetch();
 
-// Load latest payment request to check rejection
 $stmt = $pdo->prepare("SELECT * FROM payment_requests WHERE student_id = ? ORDER BY request_id DESC LIMIT 1");
 $stmt->execute([$user_id]);
 $latest_request = $stmt->fetch();
@@ -64,14 +60,11 @@ $rejection_reason = $is_rejected ? ($latest_request['rejection_reason'] ?? '') :
 $can_upload = $my_return && ((!$existing_letter) || $is_rejected);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
-
-    // ---------- CSRF CHECK ----------
     if (!csrf_verify($_POST['csrf_token'] ?? '')) {
         $message = 'Security check failed. Please refresh the page and try again.';
         $message_type = 'error';
     } else {
-
-                if (!isset($_FILES['letter']) || $_FILES['letter']['error'] !== UPLOAD_ERR_OK) {
+        if (!isset($_FILES['letter']) || $_FILES['letter']['error'] !== UPLOAD_ERR_OK) {
             $message = "$full_name, please choose a file to upload.";
             $message_type = 'error';
         } else {
@@ -92,26 +85,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
                 if (move_uploaded_file($file['tmp_name'], $dest_path)) {
                     try {
                         if ($existing_letter && $is_rejected) {
-                            // Delete old physical file
                             $old_path = __DIR__ . '/' . $existing_letter['file_path'];
                             if (file_exists($old_path)) {
                                 @unlink($old_path);
                             }
 
-                            $upd = $pdo->prepare("
-                                UPDATE completion_letters
-                                SET file_path = ?, file_type = ?, is_verified = 0, uploaded_at = NOW()
-                                WHERE letter_id = ?
-                            ");
+                            $upd = $pdo->prepare("UPDATE completion_letters SET file_path = ?, file_type = ?, is_verified = 0, is_certified = 0, uploaded_at = NOW() WHERE letter_id = ?");
                             $upd->execute(['uploads/letters/' . $new_name, $ext, $existing_letter['letter_id']]);
 
                             $action = 'REUPLOAD_LETTER';
                             $success_msg = 'Completion letter re-uploaded successfully!';
                         } else {
-                            $ins = $pdo->prepare("
-                                INSERT INTO completion_letters (return_id, student_id, file_path, file_type, is_verified)
-                                VALUES (?, ?, ?, ?, 0)
-                            ");
+                           $ins = $pdo->prepare("INSERT INTO completion_letters (return_id, student_id, file_path, file_type, is_verified, is_certified) VALUES (?, ?, ?, ?, 0, 0)");
                             $ins->execute([$my_return['return_id'], $user_id, 'uploads/letters/' . $new_name, $ext]);
 
                             $action = 'UPLOAD_LETTER';
@@ -121,16 +106,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
                         $log = $pdo->prepare("INSERT INTO audit_logs (user_id, action, target_type, ip_address) VALUES (?, ?, 'completion_letter', ?)");
                         $log->execute([$user_id, $action, $_SERVER['REMOTE_ADDR'] ?? null]);
 
+                        // FIX DUPLICATION: Delete the old "submitted return form" notification
+                        $del_stmt = $pdo->prepare("DELETE FROM notifications WHERE recipient_id IN (SELECT user_id FROM users WHERE role = 'cs_dept') AND message LIKE ?");
+                        $del_stmt->execute(["%$full_name ($inst_id)%submitted their return form%"]);
+
                         if ($is_rejected) {
-                            notify_role($pdo, 'cs_dept', "$full_name ($inst_id) re-uploaded their completion letter (corrected after rejection).");
+                            notify_role($pdo, 'cs_dept', "$full_name ($inst_id) re-uploaded the completion letter (corrected after rejection).");
                         } else {
-                            notify_role($pdo, 'cs_dept', "$full_name ($inst_id) uploaded their completion letter — ready for batch.");
+                            notify_role($pdo, 'cs_dept', "$full_name ($inst_id) submitted the return form and uploaded the completion letter — ready for batch.");
                         }
 
                         $message = $success_msg;
                         $message_type = 'success';
 
-                       $re_stmt = $pdo->prepare("SELECT * FROM completion_letters WHERE student_id = ? ORDER BY letter_id DESC LIMIT 1");
+                        $re_stmt = $pdo->prepare("SELECT * FROM completion_letters WHERE student_id = ? ORDER BY letter_id DESC LIMIT 1");
                         $re_stmt->execute([$user_id]);
                         $existing_letter = $re_stmt->fetch();
                         $is_rejected = false;
@@ -174,74 +163,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
         .page-title { color: var(--wcu-navy); font-weight: 700; font-size: 22px; margin-bottom: 4px; }
         .page-sub { color: #6B7280; font-size: 14px; margin-bottom: 24px; }
 
-        .rejection-banner {
-            background: #FFF0F1;
-            border-left: 5px solid #dc3545;
-            border-radius: 10px;
-            padding: 16px 20px;
-            margin-bottom: 20px;
-        }
+        .rejection-banner { background: #FFF0F1; border-left: 5px solid #dc3545; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px; }
         .rejection-banner h6 { color: #842029; font-weight: 700; font-size: 15px; margin-bottom: 8px; }
         .rejection-banner p { font-size: 14px; color: #5B2A2E; margin: 0; }
 
         .form-card { background: #fff; border-radius: 12px; padding: 32px; box-shadow: 0 8px 30px rgba(27,58,92,0.06); }
 
-        .upload-zone {
-            display: block;
-            border: 2px dashed var(--wcu-border);
-            border-radius: 12px;
-            padding: 40px 20px;
-            text-align: center;
-            background: #FAFBFC;
-            transition: 0.2s;
-            cursor: pointer;
-        }
+        .upload-zone { display: block; border: 2px dashed var(--wcu-border); border-radius: 12px; padding: 40px 20px; text-align: center; background: #FAFBFC; transition: 0.2s; cursor: pointer; }
         .upload-zone:hover { border-color: var(--wcu-navy); background: #F4F7FA; }
         .upload-zone i { font-size: 44px; color: var(--wcu-navy); }
         .upload-zone h6 { margin-top: 12px; color: var(--wcu-navy); font-weight: 600; }
         .upload-zone p { color: #6B7280; font-size: 13px; margin-bottom: 0; }
         .upload-zone input[type="file"] { display: none; }
 
-        .file-info {
-            display: none;
-            margin-top: 16px;
-            padding: 12px 16px;
-            background: #EEF3F9;
-            border-radius: 8px;
-            font-size: 14px;
-            color: var(--wcu-navy);
-        }
-
-        .policy-box {
-            background: #F4F5F7;
-            border-left: 4px solid var(--wcu-gold);
-            border-radius: 6px;
-            padding: 12px 16px;
-            font-size: 13px;
-            color: #4B5563;
-            margin-top: 16px;
-        }
+        .file-info { display: none; margin-top: 16px; padding: 12px 16px; background: #EEF3F9; border-radius: 8px; font-size: 14px; color: var(--wcu-navy); }
+        .policy-box { background: #F4F5F7; border-left: 4px solid var(--wcu-gold); border-radius: 6px; padding: 12px 16px; font-size: 13px; color: #4B5563; margin-top: 16px; }
         .policy-box strong { color: var(--wcu-navy); }
 
-        .btn-submit {
-            background: var(--wcu-navy); color: #fff; border: none;
-            padding: 14px 28px; border-radius: 10px; font-weight: 600; font-size: 15px;
-            min-height: 52px; margin-top: 20px;
-        }
+        .btn-submit { background: var(--wcu-navy); color: #fff; border: none; padding: 14px 28px; border-radius: 10px; font-weight: 600; font-size: 15px; min-height: 52px; margin-top: 20px; }
         .btn-submit:hover { background: var(--wcu-navy-dark); color: #fff; }
         .btn-submit:disabled { opacity: 0.6; cursor: not-allowed; }
-        .btn-back {
-            background: #fff; color: var(--wcu-navy);
-            border: 1.5px solid var(--wcu-border); padding: 14px 22px;
-            border-radius: 10px; font-weight: 600; text-decoration: none;
-            display: inline-block; min-height: 52px; line-height: 22px; margin-top: 20px;
-        }
+        .btn-back { background: #fff; color: var(--wcu-navy); border: 1.5px solid var(--wcu-border); padding: 14px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; display: inline-block; min-height: 52px; line-height: 22px; margin-top: 20px; }
         .btn-back:hover { background: #F4F5F7; color: var(--wcu-navy); }
-
         .info-box { background: #F4F5F7; border-left: 4px solid var(--wcu-gold); padding: 16px 20px; border-radius: 6px; font-size: 14px; color: #374151; margin-bottom: 24px; }
         .info-box strong { color: var(--wcu-navy); }
-
-        @media (max-width: 700px) { .form-card { padding: 22px 18px; } .topbar-title { font-size: 13px; } .topbar-sub { display: none; } }
     </style>
 </head>
 <body>
@@ -280,18 +225,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
     <?php endif; ?>
 
     <?php if (!$my_return): ?>
-
         <div class="form-card">
-            <div class="info-box">
-                You must <strong>submit your return form</strong> before uploading a completion letter.
-            </div>
-            <a href="submit_return.php" class="btn-submit" style="text-decoration:none;display:inline-block;">
-                Go to Return Form
-            </a>
+            <div class="info-box">You must <strong>submit your return form</strong> before uploading a completion letter.</div>
+            <a href="submit_return.php" class="btn-submit" style="text-decoration:none;display:inline-block;">Go to Return Form</a>
         </div>
-
     <?php elseif ($can_upload): ?>
-
         <div class="form-card">
             <?php if ($existing_letter && $is_rejected): ?>
                 <div class="info-box">
@@ -307,8 +245,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
                     <i class="bi bi-cloud-arrow-up"></i>
                     <h6>Click to choose a file</h6>
                     <p><?php echo htmlspecialchars($types_display); ?> &middot; Max <?php echo (int)$MAX_UPLOAD_MB; ?> MB</p>
-                    <input type="file" name="letter" id="letter"
-                           accept="<?php echo htmlspecialchars($accept_attr); ?>" required>
+                    <input type="file" name="letter" id="letter" accept="<?php echo htmlspecialchars($accept_attr); ?>" required>
                 </label>
 
                 <div class="file-info" id="fileInfo"></div>
@@ -326,12 +263,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
                     <i class="bi bi-upload"></i> <?php echo ($existing_letter && $is_rejected) ? 'Replace & Re-upload' : 'Upload Letter'; ?>
                 </button>
                 <a href="dashboard.php" class="btn-back">Cancel</a>
-
             </form>
         </div>
-
     <?php else: ?>
-
         <div class="form-card">
             <div class="info-box">
                 <strong><i class="bi bi-check-circle-fill" style="color:#198754;"></i> Letter already uploaded</strong>
@@ -339,12 +273,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $can_upload) {
                     <div><strong>File:</strong> <?php echo htmlspecialchars(basename($existing_letter['file_path'])); ?></div>
                     <div><strong>Type:</strong> <?php echo htmlspecialchars($existing_letter['file_type']); ?></div>
                     <div><strong>Uploaded:</strong> <?php echo htmlspecialchars($existing_letter['uploaded_at']); ?></div>
-                    <div><strong>Verified:</strong> <?php echo $existing_letter['is_verified'] ? 'Yes' : 'Not yet'; ?></div>
                 </div>
             </div>
             <a href="dashboard.php" class="btn-back">Back to Dashboard</a>
         </div>
-
     <?php endif; ?>
 
 </main>

@@ -91,10 +91,16 @@ $status_labels = [
         .table th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; color: #6B7280; border-bottom: 2px solid var(--wcu-border); font-weight: 600; }
         .table td { vertical-align: middle; }
         .badge-soft { font-size: 11px; padding: 4px 10px; border-radius: 20px; font-weight: 600; display: inline-block; }
+        
         .btn-review { background: var(--wcu-navy); color: #fff; border: none; padding: 8px 18px; border-radius: 8px; font-weight: 600; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
         .btn-review:hover { background: var(--wcu-navy-dark); color: #fff; }
         .btn-add-org { background: var(--wcu-gold); color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-weight: 600; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
         .btn-add-org:hover { background: #B8860B; color: #fff; }
+        
+        /* CHAT BUTTON */
+        .btn-chat { background: var(--wcu-gold); color: #fff; border: none; padding: 8px 18px; border-radius: 8px; font-weight: 600; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+        .btn-chat:hover { background: #B8860B; color: #fff; }
+
         .empty { text-align: center; padding: 30px; color: #9CA3AF; font-size: 14px; }
         @media (max-width: 700px) { .topbar-title { font-size: 13px; } .topbar-sub { display: none; } .table-responsive { font-size: 13px; } }
     </style>
@@ -173,9 +179,12 @@ $status_labels = [
                                 <td><?php echo htmlspecialchars($b['semester']); ?> / <?php echo (int)$b['year']; ?></td>
                                 <td><?php echo (int)$b['student_count']; ?></td>
                                 <td style="font-size:12px;"><?php echo htmlspecialchars($b['created_at']); ?></td>
-                                <td style="text-align:right;">
+                                <td style="text-align:right; white-space:nowrap;">
                                     <a href="industrial_review.php?id=<?php echo (int)$b['batch_id']; ?>&token=<?php echo urlencode(csrf_token()); ?>" class="btn-review">
                                         <i class="bi bi-search"></i> Verify
+                                    </a>
+                                    <a href="batch_conversation.php?id=<?php echo (int)$b['batch_id']; ?>" class="btn-chat">
+                                        <i class="bi bi-chat-dots-fill"></i> Chat
                                     </a>
                                 </td>
                             </tr>
@@ -204,6 +213,7 @@ $status_labels = [
                             <th>Students</th>
                             <th>Current Stage</th>
                             <th>Created</th>
+                            <th style="text-align:right;">Action</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -215,6 +225,11 @@ $status_labels = [
                                 <td><?php echo (int)$b['student_count']; ?></td>
                                 <td><span class="badge-soft" style="background:<?php echo $st[1]; ?>22;color:<?php echo $st[1]; ?>;"><?php echo htmlspecialchars($st[0]); ?></span></td>
                                 <td style="font-size:12px;"><?php echo htmlspecialchars($b['created_at']); ?></td>
+                                <td style="text-align:right; white-space:nowrap;">
+                                    <a href="batch_conversation.php?id=<?php echo (int)$b['batch_id']; ?>" class="btn-chat">
+                                        <i class="bi bi-chat-dots-fill"></i> View Chat
+                                    </a>
+                                </td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
@@ -237,6 +252,7 @@ $status_labels = [
                         <th>Batch Name</th>
                         <th>Students</th>
                         <th>Created</th>
+                        <th style="text-align:right;">Action</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -246,6 +262,11 @@ $status_labels = [
                             <td><strong><?php echo htmlspecialchars($b['batch_name']); ?></strong></td>
                             <td><?php echo (int)$b['student_count']; ?></td>
                             <td style="font-size:12px;"><?php echo htmlspecialchars($b['created_at']); ?></td>
+                            <td style="text-align:right; white-space:nowrap;">
+                                <a href="batch_conversation.php?id=<?php echo (int)$b['batch_id']; ?>" class="btn-chat">
+                                    <i class="bi bi-chat-dots-fill"></i> View Chat
+                                </a>
+                            </td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>

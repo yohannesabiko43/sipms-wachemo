@@ -239,7 +239,11 @@ $csrf = csrf_token();
         .tb-topbar { background: linear-gradient(135deg, var(--tb-green) 0%, var(--tb-green-dark) 100%); color: #fff; padding: 14px 0; box-shadow: 0 4px 14px rgba(14,124,58,0.25); position: relative; overflow: hidden; }
         .tb-topbar::after { content: ""; position: absolute; width: 200px; height: 200px; border-radius: 50%; background: rgba(255,255,255,0.06); top: -100px; right: -60px; }
         .tb-topbar-inner { max-width: 520px; margin: 0 auto; padding: 0 20px; display: flex; align-items: center; gap: 12px; position: relative; z-index: 1; }
-        .tb-logo { width: 44px; height: 44px; border-radius: 12px; background: #fff; color: var(--tb-green); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; flex-shrink: 0; box-shadow: 0 4px 12px rgba(0,0,0,0.15); animation: logoPulse 3s ease-in-out infinite; }
+        
+        /* UPDATED LOGO STYLE */
+        .tb-logo { width: 44px; height: 44px; border-radius: 12px; background: #fff; padding: 4px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; box-shadow: 0 4px 12px rgba(0,0,0,0.15); animation: logoPulse 3s ease-in-out infinite; }
+        .tb-logo img { width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
+        
         @keyframes logoPulse {
             0%, 100% { box-shadow: 0 4px 12px rgba(0,0,0,0.15), 0 0 0 0 rgba(255,255,255,0.4); }
             50%      { box-shadow: 0 4px 12px rgba(0,0,0,0.15), 0 0 0 10px rgba(255,255,255,0); }
@@ -438,14 +442,12 @@ $csrf = csrf_token();
         .sms-app-icon {
             width: 40px; height: 40px;
             border-radius: 12px;
-            background: linear-gradient(135deg, var(--tb-green) 0%, var(--tb-green-dark) 100%);
+            background: #fff; padding: 3px;
             display: flex; align-items: center; justify-content: center;
-            color: #fff;
-            font-weight: 800;
-            font-size: 15px;
             flex-shrink: 0;
             box-shadow: 0 4px 12px rgba(14,124,58,0.35);
         }
+        .sms-app-icon img { width: 100%; height: 100%; object-fit: contain; border-radius: 8px; }
         .sms-app-info { flex: 1; min-width: 0; }
         .sms-app-name {
             font-size: 13px;
@@ -517,6 +519,7 @@ $csrf = csrf_token();
             color: #4B5563;
         }
         .sms-btn-copy:hover { background: #E5E7EB; }
+        .sms-btn-copy.copied { background: #D4F4E0; color: #0F5132; border: 1px solid #B7E4C7; }
         .sms-btn-fill {
             background: linear-gradient(135deg, var(--tb-green) 0%, var(--tb-green-dark) 100%);
             color: #fff;
@@ -581,7 +584,7 @@ $csrf = csrf_token();
         .receipt-bank-line .rbl { text-transform: uppercase; color: #6B7280; font-weight: 700; letter-spacing: 0.4px; font-size: 10px; }
         .receipt-bank-line .rbv { color: #0F5132; font-weight: 700; font-family: 'Consolas', monospace; font-size: 14px; margin-top: 2px; }
 
-        .tb-alert { background: #FFF0F1; border-left: 4px solid var(--tb-red); color: #842029; padding: 14px 18px; border-radius: 10px; font-size: 13px; margin-bottom: 16px; animation: alertShake 0.5s ease; }
+        .tb-alert { background: #FFF0F1; border-left: 4px solid var(--tb-red); color: #842029; padding: 14px 18px; border-radius: 10px; font-size: 13px; margin-bottom: 16px; animation: alertShake 0.5s ease; display: flex; align-items: center; gap: 8px; }
         @keyframes alertShake {
             0%, 100% { transform: translateX(0); }
             20%, 60% { transform: translateX(-6px); }
@@ -613,7 +616,7 @@ $csrf = csrf_token();
 <?php if ($step === 3 && $current_otp): ?>
 <div class="sms-notification" id="smsNotif" onclick="sipmsSmsFocus()">
     <div class="sms-header">
-        <div class="sms-app-icon">TB</div>
+        <div class="sms-app-icon"><img src="assets/images/telebirr-logo.jpg" alt="TB"></div>
         <div class="sms-app-info">
             <div class="sms-app-name">TeleBirr</div>
             <div class="sms-app-time" id="smsTime">Just now</div>
@@ -628,7 +631,7 @@ $csrf = csrf_token();
         — valid for 2 minutes. Do not share this code with anyone.
     </div>
     <div class="sms-actions">
-        <button class="sms-btn sms-btn-copy" type="button" onclick="event.stopPropagation(); sipmsSmsCopy();">
+        <button class="sms-btn sms-btn-copy" id="copyBtn" type="button" onclick="event.stopPropagation(); sipmsSmsCopy();">
             <i class="bi bi-clipboard"></i> Copy
         </button>
         <button class="sms-btn sms-btn-fill" type="button" onclick="event.stopPropagation(); sipmsSmsFill();">
@@ -642,7 +645,7 @@ $csrf = csrf_token();
 
     <div class="tb-topbar">
         <div class="tb-topbar-inner">
-            <div class="tb-logo">TB</div>
+            <div class="tb-logo"><img src="assets/images/telebirr-logo.jpg" alt="TeleBirr"></div>
             <div class="tb-brand">
                 TeleBirr
                 <small>Secure Payment Gateway</small>
@@ -879,9 +882,13 @@ $csrf = csrf_token();
                 </div>
             </div>
 
+            <!-- UPDATED BUTTONS HERE -->
             <div style="display:flex;gap:10px;flex-wrap:wrap;" class="no-print">
-                <button onclick="window.print();" class="btn-tb-outline" style="flex:1;min-width:140px;"><i class="bi bi-printer"></i> Print Receipt</button>
-                <a href="finance_review.php?id=<?php echo (int)$batch_id; ?>&token=<?php echo urlencode($csrf); ?>" class="btn-tb-primary" style="flex:1;min-width:180px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;"><i class="bi bi-arrow-right"></i> Return to Finance</a>
+                <a href="download_receipt.php?ref=<?php echo urlencode($success_data['reference']); ?>" class="btn-tb-primary" style="flex:1;min-width:160px;text-decoration:none;background:#dc3545;">
+                    <i class="bi bi-file-earmark-pdf"></i> Download PDF
+                </a>
+                <button onclick="window.print();" class="btn-tb-outline" style="flex:1;min-width:140px;"><i class="bi bi-printer"></i> Print</button>
+                <a href="finance_review.php?id=<?php echo (int)$batch_id; ?>&token=<?php echo urlencode($csrf); ?>" class="btn-tb-outline" style="flex:1;min-width:140px;"><i class="bi bi-arrow-right"></i> Return</a>
             </div>
         </div>
         <?php endif; ?>
@@ -946,7 +953,6 @@ function setupCodeBoxes(hiddenId, boxesId, submitId, length) {
     wrap.addEventListener('click', () => hidden.focus());
     refresh();
     setTimeout(() => hidden.focus(), 300);
-    // expose refresh for external use (auto-fill)
     window['sipmsRefresh_' + hiddenId] = refresh;
 }
 
@@ -961,7 +967,6 @@ setupCodeBoxes('pin', 'pinBoxes', 'pinSubmit', 4);
         if (proc) proc.style.display = 'none';
         otpView.style.display = 'block';
         setupCodeBoxes('otp', 'otpBoxes', 'otpSubmit', 6);
-        // Slide in the SMS notification shortly after the OTP view appears
         setTimeout(sipmsSmsShow, 400);
     }, 2000);
 })();
@@ -970,13 +975,11 @@ setupCodeBoxes('pin', 'pinBoxes', 'pinSubmit', 4);
 function sipmsSmsShow() {
     const el = document.getElementById('smsNotif');
     if (!el) return;
-    // Update displayed time
     const t = document.getElementById('smsTime');
     if (t) {
         const d = new Date();
         t.textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     }
-    // Small delay for smooth slide
     requestAnimationFrame(() => el.classList.add('show'));
 }
 
@@ -990,35 +993,46 @@ function sipmsSmsHide() {
     }, 600);
 }
 
-function sipmsSmsDismiss() {
-    sipmsSmsHide();
-}
+function sipmsSmsDismiss() { sipmsSmsHide(); }
 
 function sipmsSmsFocus() {
-    // Clicking anywhere on the SMS focuses the OTP input
     const otp = document.getElementById('otp');
     if (otp) otp.focus();
 }
 
+/* UPDATED COPY FUNCTION */
 function sipmsSmsCopy() {
     const text = document.getElementById('smsCodeText');
-    if (!text) return;
+    const btn = document.getElementById('copyBtn');
+    if (!text || !btn) return;
+    
     const code = text.textContent.trim();
+    
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(code).then(() => {
-            const btn = event.target.closest('.sms-btn-copy');
-            if (btn) {
-                const original = btn.innerHTML;
-                btn.innerHTML = '<i class="bi bi-check2"></i> Copied!';
-                setTimeout(() => { btn.innerHTML = original; }, 1400);
-            }
+            const originalHTML = btn.innerHTML;
+            btn.innerHTML = '<i class="bi bi-check2-all"></i> Copied!';
+            btn.classList.add('copied');
+            
+            setTimeout(() => {
+                btn.innerHTML = originalHTML;
+                btn.classList.remove('copied');
+            }, 1500);
         }).catch(() => {});
     } else {
-        // Fallback
         const ta = document.createElement('textarea');
         ta.value = code; document.body.appendChild(ta);
         ta.select(); document.execCommand('copy');
         document.body.removeChild(ta);
+        
+        const originalHTML = btn.innerHTML;
+        btn.innerHTML = '<i class="bi bi-check2-all"></i> Copied!';
+        btn.classList.add('copied');
+        
+        setTimeout(() => {
+            btn.innerHTML = originalHTML;
+            btn.classList.remove('copied');
+        }, 1500);
     }
 }
 
