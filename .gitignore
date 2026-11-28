@@ -5,14 +5,20 @@ db_local_backup.php
 # User uploads
 uploads/letters/*
 uploads/profiles/*
+uploads/confidential_grades/*
 !uploads/letters/.htaccess
 !uploads/profiles/.htaccess
+!uploads/confidential_grades/.htaccess
 
 # Local environment files
 .env
 .DS_Store
 debug.php
 test_db.php
+
+# Logs
+*.log
+email_debug.log
 
 # VS Code settings
 .vscode/
